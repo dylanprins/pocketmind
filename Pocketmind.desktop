@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Pocketmind
+Comment=Your own AI, wherever you plug in
+Exec=sh -c 'cd "$(dirname "%k")" && exec sh ./pocketmind.sh'
+Icon=applications-science
+Terminal=false
+Categories=Utility;

@@ -1,0 +1,16 @@
+# Downloaded data: never part of the repository
+models/
+knowledge/
+maps/
+software/
+python/
+chats/
+# What the user builds up: agents' memory, sessions, settings, work folder
+home/
+# The Mac leaves these on drives that are not in its own format
+._*
+.DS_Store
+# Old scripts' notes and local files
+.build-notes/
+app/web-mock/__pycache__/
+*.part

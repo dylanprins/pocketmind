@@ -1,0 +1,16 @@
+# Test results per model, measured on the Mac M4 (32 GB) on 19 and 20 December 2026. Read by the Pocketmind program.
+# name|speed on the M4 (tokens/s, plain text)|coding (of 8)|knowledge (of 40)|reasoning (of 22)|Dutch (of 5)|images (of 3, or -)|library question through Claude Code
+qwen4-compact|24|7/8|40/40|22/22|5/5|3/3|one term explained wrongly, 60 s
+qwen4-uncensored|28|8/8|40/40|22/22|5/5|3/3|one term explained wrongly, 61 s
+qwen4-fast|34|8/8|40/40|22/22|5/5|not tested|one term explained wrongly, 41 s
+qwen4-uncensored-fast|39|8/8|40/40|22/22|4/5|not tested|correct, 42 s
+lightning|35|6/8|40/40|22/22|5/5|-|correct, 54 s
+medgemma|26|6/8|40/40|20/22|4/5|3/3|correct, 75 s
+inkling|16|7/8|40/40|21/22|5/5|3/3|correct, 229 s
+gptoss|36|8/8|40/40|22/22|5/5|-|one term explained wrongly, 133 s
+bolt|26|8/8|39/40|20/22|5/5|3/3|correct, 49 s
+medgemma-small|26|6/8|39/40|18/22|5/5|3/3|correct, 60 s
+small|30|8/8|39/40|22/22|5/5|3/3|one term explained wrongly, 49 s
+tiny|30|4/8|38/40|19/22|5/5|3/3|correct, 64 s
+qwen4-turbo|47|8/8|not tested|not tested|not tested|not tested|one term explained wrongly, 42 s
+qwen4-uncensored-turbo|42|7/8|not tested|not tested|not tested|not tested|not tested

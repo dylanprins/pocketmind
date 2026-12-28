@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="pocketmind">
+  <title>pocketmind</title>
+  <rect width="512" height="512" fill="#0d0f14"/>
+  <g transform="translate(64 64) scale(6)">
+    <path fill="#eef1f3" d="M8 8h8v12a16 16 0 0 0 32 0V8h8v24a24 24 0 0 1-48 0Z"/>
+    <circle cx="32" cy="20" r="12" fill="#ff5a36"/>
+  </g>
+</svg>
