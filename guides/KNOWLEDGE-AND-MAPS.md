@@ -1,19 +1,23 @@
 # The library and the maps
 
-About 200 GB of knowledge that works without internet. Three ways to use it:
+The library is knowledge that works without internet. The catalog (`catalog/libraries.tsv`) lists
+52 archives, about 205 GB together. Download the ones you want on the **Library** page, or with
+`pocketmind download-library NAME` (`pocketmind libraries` prints the list). They are kept as
+`.zim` files in `knowledge/zim/` on the drive.
 
-1. **In the browser** (in the Pocketmind page: **Library**, then **Read the library in a new tab**).
-   Starts a small server on this computer and opens http://localhost:8090 with every archive, each
-   with its own search box.
+Three ways to use the library:
+
+1. **In the browser.** On the **Library** page, turn on offline mode while a model is running:
+   the link **Read the library in a new tab** appears. Without a model: `pocketmind menu`, then
+   **Library**. Both start a small server on this computer and open http://localhost:8090 with
+   every archive on the drive, each with its own search box.
 2. **Through the AI.** Turn on offline mode (on the Library page), then ask in the chat page or
    open an agent. The AI searches the archives, reads the articles and answers with the article
    name as its source.
-3. **In the Kiwix app**, without Pocketmind. Lowest power use. Open the `.zim` files in
+3. **In the Kiwix app**, without Pocketmind. This uses the least power. Open the `.zim` files in
    `knowledge/zim/` with it. The app is not on the drive: see "Reading apps" below.
 
-## What is in it
-
-Archives are `.zim` files in `knowledge/zim/` (49 files) and `maps/kiwix-maps/` (3 files).
+## What is in the catalog
 
 | Topic | Archives |
 |---|---|
@@ -27,25 +31,13 @@ Archives are `.zim` files in `knowledge/zim/` (49 files) and `maps/kiwix-maps/` 
 | Science | LibreTexts chemistry and engineering |
 | Maps | Netherlands, Belgium and Germany |
 
-## Dutch websites
-
-Saved copies in `knowledge/dutch-websites/`. Open a site's `index.html` file in a browser.
-
-| Site | What |
-|---|---|
-| `www.denkvooruit.nl` | The Dutch government's crisis preparedness site: emergency kit, power, water and internet outages, evacuation |
-| `www.thuisarts.nl` | Advice from Dutch GPs: symptoms, self-care, when to call a doctor. 5,286 pages |
-| `www.rodekruis.nl/ehbo` | Dutch Red Cross first aid |
-
-The site search boxes and videos do not work offline. Use the page links, or ask an agent in
-offline mode: it searches these folders directly.
-
 ## Maps
 
-- `maps/kiwix-maps/`: zoomable maps of the Netherlands, Belgium and Germany. They open in the
-  library like any other archive. You can look around, but there is no route planning.
-- For navigation on a phone, install an offline map app now, while there is internet, and download
-  the Benelux and Germany inside the app. On iPhone: CoMaps or OsmAnd from the App Store.
+- The three map archives (`maps_en_netherlands`, `maps_en_belgium`, `maps_en_germany`) are
+  ordinary library archives: download them on the Library page and they open in the library like
+  any other. They are zoomable maps. You can look around, but there is no route planning.
+- For navigation on a phone, install an offline map app while there is internet, and download the
+  regions you need inside the app. On iPhone: CoMaps or OsmAnd from the App Store.
 
 ## Reading apps
 

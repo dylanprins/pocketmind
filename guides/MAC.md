@@ -1,25 +1,28 @@
-# Mac M4 (32 GB)
+# Apple Silicon Mac
 
-The measurements in this guide were made on this Mac on 18 December 2026 with the internet
-blocked, with the earlier, script-based version of the kit.
+The figures in this guide were measured on a Mac mini M4 with 32 GB on 18 December 2026, with the
+internet blocked and with an earlier, script-based version of the kit. On another Mac they will
+differ.
 
 ## Start
 
 Double-click **Pocketmind** (the app with the logo) on the drive. A page opens in your browser;
-that page is Pocketmind. If you prefer a text menu with the same options, type this in Terminal:
+that page is Pocketmind. If you prefer a text menu with the same options, type this in Terminal
+(with the name of your drive):
 
 ```
-/Volumes/SanDisk/Pocketmind/bin/pocketmind-mac menu
+/Volumes/YOUR-DRIVE/Pocketmind/bin/pocketmind-mac menu
 ```
 
-Go to **Models** and start `qwen4`. The first time, Pocketmind unpacks the engine onto the Mac; what
-is not on the drive is downloaded first. The model loads in about 90 seconds the first time and
-faster after that. The drive must stay plugged in: the models are read from it.
+Go to **Models** and start `qwen4` (on a Mac with 32 GB; see "Memory" below for smaller Macs). The
+first time, Pocketmind unpacks the engine onto the Mac; what is not on the drive is downloaded
+first. The model loads in about 90 seconds the first time and faster after that. The drive must
+stay plugged in: the models are read from it.
 
 If macOS says a program "cannot be verified", run this once:
 `xattr -dr com.apple.quarantine ~/pocketmind/bin`
 
-## What was measured here
+## What was measured
 
 - A clean install with no internet (with the earlier setup script): 20 seconds.
 - `qwen4`: 27 tokens per second (18 with thinking on).
@@ -31,14 +34,18 @@ If macOS says a program "cannot be verified", run this once:
 
 ## Memory
 
-`qwen4` uses about 26 GB, which leaves around 4 GB for macOS and your apps. Before starting it,
-close browsers with many tabs, Docker and other heavy apps.
+`qwen4` uses about 26 GB. On a Mac with 32 GB that leaves around 4 GB for macOS and your apps.
+Before starting it, close browsers with many tabs, Docker and other heavy apps.
+
+The **Models** page shows for each model whether it fits this Mac. With less memory, use a lighter
+model: `medgemma` (20 GB), `gptoss` (14 GB), `small` (5 GB). For a Mac with 8 GB see
+`MACBOOK-NEO.md`.
 
 If the Mac becomes slow:
 - **Settings**, then **Context size**: pick 32K. Then start the model again.
-- Or use a lighter model: `medgemma` (20 GB), `gptoss` (14 GB), `small` (5 GB).
+- Or use a lighter model.
 
-Stopping the model frees the memory: use the stop button at the top of the page, or
+Stopping the model frees the memory: use **Stop** at the top of the page, or
 `bin/pocketmind-mac stop`. **Quit** asks whether to stop the model too.
 
 ## Claude Code
@@ -51,7 +58,7 @@ To work in a folder of your own, start it from the command line:
 
 | Mode | What it may do |
 |---|---|
-| Normal (the default) | Asks before it changes files or runs commands |
+| Normal (the default) | Asks before it changes files, runs commands or opens a web page. Searching the web does not ask |
 | `CLAUDE_MODE=edit` | Edits files in the folder without asking; asks before running commands |
 | `CLAUDE_MODE=auto` | Runs everything without asking. Use only in a folder you have a copy of, or that is in git |
 
@@ -66,8 +73,10 @@ Shift+Tab switches between the modes.
   commands). In normal mode it can also search the web; in offline mode it searches the library.
 - The first answer takes 30 to 60 seconds: the model first reads Claude Code's instructions.
 - A local model is much weaker than the Claude models. Give it small, clear tasks, let it run the
-  tests, and check its work. Good models for this on the Mac: `qwen4`, `gptoss`, `medgemma`.
-- **Pi** (also under **Agents**) is a second agent (pi.dev): much shorter instructions than Claude Code, so it answers sooner and suits small models. It does not ask before running commands.
+  tests, and check its work. Good models for this on a Mac with 32 GB: `qwen4`, `gptoss`,
+  `medgemma`.
+- **Pi** (also under **Agents**) is a second agent (pi.dev): much shorter instructions than Claude
+  Code, so it answers sooner and suits small models. It does not ask before running commands.
 
 ## Photos
 
