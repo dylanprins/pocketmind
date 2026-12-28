@@ -5,6 +5,7 @@
 
 The last word is what the computer tells about its graphics in /api/stats: a load (mac), a load and
 its own memory (nvidia), or nothing (none). A chat with "long" in the message nearly fills the context.
+With "askme" in it the model asks to open a made-up page ("askme long": a very long address, "askme twice": two pages).
 
 Serves ../web and answers every route of SPEC.md with made-up data. Nothing on the drive changes.
 Like the real program it makes a new key at every start, and Quit really ends it.
@@ -71,6 +72,8 @@ HISTORY = {"everySeconds": 3, "cpu": [8 + i * 7 % 6 + 16 * (12 < i < 19) for i i
            "gpu": [-1 if GRAPHICS == "none" else 1 + i * 5 % 4 + 88 * (12 < i < 19) for i in range(40)],
            "memory": [89 + i * 3 % 2 for i in range(40)], "context": [0] * 40}
 CHATS = {}  # id -> the chat as the page sent it; only in memory
+ASKS = {}  # id -> [event, answer]: pages the pretend model waits to open
+SITES = []  # hosts that are always allowed
 CHAT_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 SEES = {"qwen4", "qwen4-uncensored", "medgemma", "bolt", "medgemma-small", "small"}  # families that read pictures
 PACKS = {p[0]: {"id": p[0], "engines": p[1], "onDrive": p[2], "sizeGB": p[3], "missingGB": p[4]} for f in FAMILIES for p in f[7]}
@@ -307,6 +310,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(software())
             if what == "jobs":
                 return self.reply([{k: v for k, v in j.items() if k[0] != "_"} for j in S["jobs"]])
+            if what == "allowed-sites":
+                return self.reply({"sites": SITES})
             if what == "chats":
                 rows = [{"id": i, "title": c.get("title", ""), "updated": c.get("updated", 0)} for i, c in CHATS.items()]
                 return self.reply(sorted(rows, key=lambda c: -c["updated"]))
@@ -380,6 +385,17 @@ class Handler(BaseHTTPRequestHandler):
         what = self.path[5:]
         if what == "chat":
             return self.chat(body)
+        if what == "chat/approve":
+            allow = {True: "once", False: "no"}.get(body.get("allow"), body.get("allow"))
+            if allow not in ("once", "chat", "always", "no"):
+                return self.fail("Choose once, chat, always or no.")
+            with LOCK:
+                asked = ASKS.pop(body.get("id"), None)
+            if not asked:
+                return self.fail("That question has expired.", 404)
+            asked[1] = allow
+            asked[0].set()
+            return self.reply({"ok": True})
         if what == "location/pick":
             time.sleep(1.5)
         if what == "folders/pick":
@@ -445,14 +461,15 @@ class Handler(BaseHTTPRequestHandler):
         elif what == "context":
             value = str(body.get("value", ""))
             S["ctx"] = int(value) if value.isdigit() and int(value) >= 4096 else 0
+        elif what == "allowed-sites/remove":
+            if body.get("host") in SITES:
+                SITES.remove(body["host"])
         elif what == "hermes/remove":
             S["hermes"] = {"installed": False, "running": False}
         elif what == "quit":
             if body.get("stop"):
                 model_off()
             threading.Timer(0.3, os._exit, [0]).start()
-        elif what == "software/install":
-            ok = add_job("software", body.get("id"), f"Installing {body.get('id')}", 0.2 * GB)
         elif what == "agents/open":
             if body.get("agent") not in ("claude", "pi", "hermes", "hermes-chat"):
                 return self.fail("That agent does not exist.")
@@ -510,6 +527,37 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(1.2)
             line({"pm": {"type": "tool_end", "id": f"t{number}", "ok": ok, "summary": summary}})
 
+        allowed = set(body.get("sites") or [])
+
+        def ask_step(number, address):
+            host = address.split("/")[2]
+            line({"pm": {"type": "tool_start", "id": f"t{number}", "name": "web_read", "label": f"Reading {host}"}})
+            time.sleep(0.6)
+            allow = "once"
+            if host not in allowed and host not in SITES:
+                name, asked = secrets.token_hex(8), [threading.Event(), "no"]
+                with LOCK:
+                    ASKS[name] = asked
+                try:
+                    line({"pm": {"type": "ask", "id": name, "step": f"t{number}", "address": address, "host": host}})
+                    for _ in range(60):
+                        if asked[0].wait(1):
+                            break
+                        self.wfile.write(b": waiting\n\n")  # fails when the reader pressed stop
+                        self.wfile.flush()
+                finally:
+                    with LOCK:
+                        ASKS.pop(name, None)
+                allow = asked[1]
+            if allow in ("chat", "always"):
+                allowed.add(host)
+                if allow == "always":
+                    SITES.append(host)
+                line({"pm": {"type": "site_allowed", "host": host, "scope": allow}})
+            if allow != "no":
+                time.sleep(1)
+            line({"pm": {"type": "tool_end", "id": f"t{number}", "ok": allow != "no", "summary": "not allowed" if allow == "no" else "read"}})
+
         USE["busy"] += 1
         try:
             think("They want a simple knot. Two half hitches is a good first one.")
@@ -523,6 +571,11 @@ class Handler(BaseHTTPRequestHandler):
                     step(2, "web_read", "Reading www.animatedknots.com/two-half-hitches", "Two Half Hitches, 6,200 characters")
                 for folder in body.get("folders") or []:
                     step(3, "list_files", f"Looking in {folder.split('/')[-1]}", "14 files")
+                if "askme" in said:
+                    more = "&session=" + "Zk3x9QmT" * 60 if "long" in said else ""
+                    ask_step(5, "https://knots.example.org/guides/half-hitch?from=chat" + more)
+                    if "twice" in said:
+                        ask_step(6, "https://rope.example.net/care")
                 if "fail" in said:
                     step(4, "web_read", "Reading www.example.com/knots", "the page did not answer", ok=False)
                     line({"error": {"message": "The model ran out of memory."}})

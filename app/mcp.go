@@ -56,9 +56,7 @@ func libSearch(query, book string) (string, error) {
 	for i, m := range ms {
 		art, _ := url.PathUnescape(m[2])
 		snip := stripTags(m[4])
-		if len(snip) > 260 {
-			snip = snip[:260]
-		}
+		snip = cutText(snip, 260)
 		fmt.Fprintf(&b, "%d. %s\n   archive: %s\n   article: %s\n   %s\n\n", i+1, stripTags(m[3]), m[1], art, snip)
 	}
 	b.WriteString("Read one with library_read (give the archive and the article exactly as shown).\n")
@@ -77,19 +75,9 @@ func libRead(book, article string, start int) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("could not read %s from %s: %v", article, book, err)
 	}
-	r := []rune(pageText(page))
-	if start > len(r) {
-		start = len(r)
-	}
-	end := start + 8000
-	if end > len(r) {
-		end = len(r)
-	}
-	out := fmt.Sprintf("Article: %s (archive %s)\nCharacters %d-%d of %d\n\n%s", article, book, start, end, len(r), string(r[start:end]))
-	if end < len(r) {
-		out += fmt.Sprintf("\n\n[More text follows. Call library_read again with start=%d]", end)
-	}
-	return out, nil
+	return textPart(fmt.Sprintf("Article: %s (archive %s)", article, book), pageText(page), start, 8000, func(end int) string {
+		return fmt.Sprintf("Call library_read again with start=%d", end)
+	}), nil
 }
 
 func mcpTools() []map[string]any {

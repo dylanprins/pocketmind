@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 )
 
 // The page's chat. The program runs the conversation: it sends it to the engine with a list of
@@ -141,26 +144,16 @@ func toolReadFile(path string, start int, folders []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	r := []rune(text)
-	if start > len(r) {
-		start = len(r)
-	}
-	end := start + 20000
-	if end > len(r) {
-		end = len(r)
-	}
-	out := fmt.Sprintf("File: %s\nCharacters %d-%d of %d\n\n%s", p, start, end, len(r), string(r[start:end]))
-	if end < len(r) {
-		out += fmt.Sprintf("\n\n[More text follows. Call read_file again with start=%d]", end)
-	}
-	return out, nil
+	return textPart("File: "+p, text, start, 20000, func(end int) string {
+		return fmt.Sprintf("Call read_file again with start=%d", end)
+	}), nil
 }
 
 // runTool runs one tool call and returns its result, a label for the page and a short summary.
 func runTool(name string, rawArgs string, folders []string) (result, label, summary string, err error) {
 	var a struct {
 		Query, Address, Archive, Article, Folder, Path string
-		Start                                         int
+		Start                                          int
 	}
 	json.Unmarshal([]byte(rawArgs), &a)
 	switch name {
@@ -219,6 +212,7 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 		Messages []map[string]any `json:"messages"`
 		Tools    *bool            `json:"tools"`
 		Folders  []string         `json:"folders"`
+		Sites    []string         `json:"sites"` // sites the user allowed for this chat
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 256<<20)).Decode(&req); err != nil {
 		jsonErr(w, 400, "the message could not be read")
@@ -249,8 +243,27 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	sendPM := func(v map[string]any) { b, _ := json.Marshal(map[string]any{"pm": v}); send(string(b)) }
 
-	url := fmt.Sprintf("http://127.0.0.1:%d/v1/chat/completions", enginePort())
+	engine := fmt.Sprintf("http://127.0.0.1:%d/v1/chat/completions", enginePort())
 	toolSeq := 0
+	// The model may open an address that already appeared in the conversation, letter for letter:
+	// in a message of the user (attachments included), as a result of a search or as a link of a page
+	// it read; and anything on a site the user allowed. An address that appeared nowhere is one the
+	// model made up,
+	// which is how a page or file with hidden instructions would send the user's data away
+	// ("evil.example/?d=<the file>"): for such an address the user is asked first.
+	known := newKnown()
+	for _, h := range append(alwaysSites(), req.Sites...) {
+		known.hosts[bareHost(h)] = true
+	}
+	for _, m := range req.Messages {
+		if m["role"] == "user" {
+			known.add(allText(m["content"]))
+			typed, _ := typedText(m["content"])
+			for _, d := range domainRe.FindAllStringSubmatch(typed, -1) {
+				known.urls[exactURL("https://"+d[1])] = true // "look at kiwix.org": its front page, not the whole site
+			}
+		}
+	}
 	busy(1) // for the live figures (stats.go)
 	defer busy(-1)
 	for round := 0; round < 9; round++ {
@@ -260,8 +273,14 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 				body["tools"] = t
 			}
 		}
+		offered := map[string]bool{} // only tools offered in this round are run
+		if ts, ok := body["tools"].([]map[string]any); ok {
+			for _, t := range ts {
+				offered[t["function"].(map[string]any)["name"].(string)] = true
+			}
+		}
 		pb, _ := json.Marshal(body)
-		hreq, _ := http.NewRequestWithContext(r.Context(), "POST", url, bytes.NewReader(pb))
+		hreq, _ := http.NewRequestWithContext(r.Context(), "POST", engine, bytes.NewReader(pb))
 		hreq.Header.Set("Content-Type", "application/json")
 		resp, err := (&http.Client{}).Do(hreq)
 		if err != nil {
@@ -290,6 +309,9 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			var ch struct {
+				Error *struct {
+					Message string `json:"message"`
+				} `json:"error"`
 				Usage *struct {
 					Prompt     int `json:"prompt_tokens"`
 					Completion int `json:"completion_tokens"`
@@ -312,6 +334,11 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			if json.Unmarshal([]byte(payload), &ch) != nil {
 				continue
+			}
+			if ch.Error != nil { // the engine gave up halfway: say so instead of showing half an answer as whole
+				resp.Body.Close()
+				sendErr("the model stopped: " + ch.Error.Message)
+				return
 			}
 			if ch.Usage != nil {
 				usePrompt, useDone = ch.Usage.Prompt, ch.Usage.Completion
@@ -348,6 +375,10 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		resp.Body.Close()
+		if sc.Err() != nil && r.Context().Err() == nil {
+			sendErr("the model stopped halfway through its answer")
+			return
+		}
 		if useDone == 0 { // an engine that does not count: one piece is about one token
 			useDone = pieces
 		}
@@ -390,7 +421,45 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 			// the label needs the arguments, so work it out before running
 			_, label, _, _ := runToolLabel(c.Fn.Name, c.Fn.Args)
 			sendPM(map[string]any{"type": "tool_start", "id": c.ID, "name": c.Fn.Name, "label": label})
-			res, _, summary, err := runTool(c.Fn.Name, c.Fn.Args, folders)
+			var res, summary string
+			var err error
+			switch {
+			case !offered[c.Fn.Name]:
+				err = fmt.Errorf("the tool %s is not available now", c.Fn.Name)
+			case c.Fn.Name == "web_read" && !known.allows(readAddress(c.Fn.Args)) && !allowed(r, sendPM, c.ID, readAddress(c.Fn.Args), known):
+				err = fmt.Errorf("not allowed: the user did not allow opening this address. Do not try it again; go on without it or ask the user what to do")
+			case c.Fn.Name == "web_read":
+				var a struct {
+					Address string
+					Start   int
+				}
+				json.Unmarshal([]byte(c.Fn.Args), &a)
+				// a page may send on within its own site, or to an address that is known; nowhere else
+				var links []string
+				res, links, err = webReadVia(a.Address, a.Start, func(from, to *url.URL) bool {
+					return bareHost(from.Hostname()) == bareHost(to.Hostname()) || known.allows(to.String())
+				})
+				summary = "read"
+				if !known.urls[exactURL(a.Address)] { // opened under a whole-site permission: such a page
+					var same []string // can be asked to show any address as a link, so only its own site counts
+					for _, l := range links {
+						if hostOf(l) == hostOf(a.Address) {
+							same = append(same, l)
+						}
+					}
+					links = same
+				}
+				known.addList(links) // a page's links may be opened next
+			case c.Fn.Name == "web_search":
+				var a struct{ Query string }
+				json.Unmarshal([]byte(c.Fn.Args), &a)
+				var hits []string
+				res, hits, err = webSearchHits(a.Query)
+				summary = fmt.Sprintf("%d results", len(hits))
+				known.addList(hits) // what a search found may be opened next
+			default:
+				res, _, summary, err = runTool(c.Fn.Name, c.Fn.Args, folders)
+			}
 			if err != nil {
 				res, summary = "Error: "+err.Error(), firstLine(err.Error())
 			}
@@ -399,6 +468,249 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	send("[DONE]")
+}
+
+var (
+	domainRe = regexp.MustCompile(`(?i)(?:https?://)?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})`)
+)
+
+// hostOf gives the site of an address the way webRead will open it: lower case, without "www.".
+func hostOf(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if !strings.HasPrefix(strings.ToLower(addr), "http://") && !strings.HasPrefix(strings.ToLower(addr), "https://") {
+		addr = "https://" + addr
+	}
+	u, err := url.Parse(addr)
+	if err != nil {
+		return ""
+	}
+	return bareHost(u.Hostname())
+}
+
+// bareHost: the one form in which site names are compared (lower case, without "www.").
+func bareHost(h string) string { return strings.TrimPrefix(strings.ToLower(h), "www.") }
+
+// typedText returns what the user typed in a message, without the files the page attached to it
+// ("Attached file <name>:" followed by a fenced block), and whether there were such files or pictures.
+func typedText(content any) (string, bool) {
+	var texts []string
+	attached := false
+	switch c := content.(type) {
+	case string:
+		texts = append(texts, c)
+	case []any:
+		for _, p := range c {
+			pm, _ := p.(map[string]any)
+			if t, ok := pm["text"].(string); ok {
+				texts = append(texts, t)
+			} else if pm != nil {
+				attached = true // a picture: it may carry written instructions too
+			}
+		}
+	}
+	var out strings.Builder
+	for _, t := range texts {
+		for {
+			i := strings.Index(t, "Attached file ")
+			if i < 0 {
+				out.WriteString(t + "\n")
+				break
+			}
+			attached = true
+			out.WriteString(t[:i] + "\n")
+			rest := t[i:]
+			nl := strings.Index(rest, "\n")
+			if nl < 0 {
+				break
+			}
+			body := rest[nl+1:]
+			fence := body
+			if e := strings.Index(body, "\n"); e >= 0 {
+				fence = body[:e]
+			}
+			if !strings.HasPrefix(fence, "```") {
+				break // not the page's shape: trust nothing after it
+			}
+			end := strings.Index(body[len(fence):], "\n"+fence)
+			if end < 0 {
+				break
+			}
+			t = body[len(fence)+end+1+len(fence):]
+		}
+	}
+	return out.String(), attached
+}
+
+// knownSet is what the model may open without asking: exact addresses seen in the conversation,
+// and whole sites the user typed.
+type knownSet struct {
+	urls, hosts map[string]bool
+}
+
+func newKnown() *knownSet { return &knownSet{map[string]bool{}, map[string]bool{}} }
+
+var urlRe = regexp.MustCompile("https?://[^\\s<>\"'`\\\\]+")
+
+// add notes every address written out in text (a message of the user). Punctuation that only ends
+// a sentence is not part of the address.
+func (k *knownSet) add(text string) {
+	for _, u := range urlRe.FindAllString(text, -1) {
+		if n := exactURL(strings.TrimRight(u, ".,;:!?)]}>'\"")); n != "" {
+			k.urls[n] = true
+		}
+	}
+}
+
+// addList notes addresses that came as a list from a search or from a page's links.
+func (k *knownSet) addList(list []string) {
+	for _, u := range list {
+		if n := exactURL(u); n != "" {
+			k.urls[n] = true
+		}
+	}
+}
+
+func (k *knownSet) allows(addr string) bool {
+	n := exactURL(addr)
+	return n != "" && (k.urls[n] || k.hosts[hostOf(addr)])
+}
+
+// exactURL writes an address in one form for comparing: scheme and site in lower case, no "#part",
+// at most one closing slash dropped. Everything else must match letter for letter: what is left of
+// an address after trimming could otherwise carry data ("…/page.,;:!").
+func exactURL(s string) string {
+	if strings.IndexFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return "" // spaces of any kind would be sent along: such an address is never a known one
+	}
+	if !strings.HasPrefix(strings.ToLower(s), "http://") && !strings.HasPrefix(strings.ToLower(s), "https://") {
+		s = "https://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Hostname() == "" || u.User != nil { // "name@site" could carry data: never known, never opened
+		return ""
+	}
+	out := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + strings.TrimSuffix(u.EscapedPath(), "/")
+	if u.RawQuery != "" {
+		out += "?" + u.RawQuery
+	}
+	return out
+}
+
+// allText is every piece of text in a message, attachments included.
+func allText(content any) string {
+	switch c := content.(type) {
+	case string:
+		return c
+	case []any:
+		var sb strings.Builder
+		for _, p := range c {
+			if pm, _ := p.(map[string]any); pm != nil {
+				if t, ok := pm["text"].(string); ok {
+					sb.WriteString(t + "\n")
+				}
+			}
+		}
+		return sb.String()
+	}
+	return ""
+}
+
+func readAddress(rawArgs string) string {
+	var a struct{ Address string }
+	json.Unmarshal([]byte(rawArgs), &a)
+	return a.Address
+}
+
+// Questions to the user that an answer is waiting on: id -> where the answer goes.
+var asks sync.Map
+
+// askUser asks in the page whether an address the model made up may be opened, and waits for the
+// answer: "once", "chat" (this site, for this chat), "always" (this site, from now on) or "no".
+// No answer within five minutes is a no.
+func askUser(r *http.Request, sendPM func(map[string]any), step, addr string) string {
+	id := fmt.Sprintf("ask%d", time.Now().UnixNano())
+	ch := make(chan string, 1)
+	asks.Store(id, ch)
+	defer asks.Delete(id)
+	sendPM(map[string]any{"type": "ask", "id": id, "step": step, "address": addr, "host": hostOf(addr)})
+	select {
+	case a := <-ch:
+		return a
+	case <-time.After(5 * time.Minute):
+	case <-r.Context().Done():
+	}
+	return "no"
+}
+
+// allowed puts the question and acts on the answer.
+func allowed(r *http.Request, sendPM func(map[string]any), step, addr string, known *knownSet) bool {
+	host := hostOf(addr)
+	switch askUser(r, sendPM, step, addr) {
+	case "once":
+		return true
+	case "chat":
+		known.hosts[host] = true
+		sendPM(map[string]any{"type": "site_allowed", "host": host, "scope": "chat"}) // the page keeps it with the chat
+		return true
+	case "always":
+		known.hosts[host] = true
+		addAlwaysSite(host)
+		sendPM(map[string]any{"type": "site_allowed", "host": host, "scope": "always"})
+		return true
+	}
+	return false
+}
+
+// approveHandler answers POST /api/chat/approve {id, allow}.
+func approveHandler(w http.ResponseWriter, r *http.Request) {
+	b := body(r)
+	ch, ok := asks.Load(str(b, "id"))
+	if !ok {
+		jsonErr(w, 404, "that question is no longer open")
+		return
+	}
+	answer := "no"
+	switch v := b["allow"].(type) {
+	case bool:
+		if v {
+			answer = "once"
+		}
+	case string:
+		if v == "once" || v == "chat" || v == "always" {
+			answer = v
+		}
+	}
+	select {
+	case ch.(chan string) <- answer:
+	default: // answered already
+	}
+	jsonOut(w, map[string]any{"ok": true})
+}
+
+// Sites the user said the chat may always open: one per line in OWN/allowed-sites.txt, so the
+// choice travels with the drive.
+func alwaysFile() string { return own("allowed-sites.txt") }
+
+func alwaysSites() []string {
+	var out []string
+	for _, l := range strings.Split(readTrim(alwaysFile()), "\n") {
+		if l = bareHost(strings.TrimSpace(l)); l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func saveAlwaysSites(sites []string) { writeFile(alwaysFile(), strings.Join(sites, "\n")+"\n") }
+
+func addAlwaysSite(host string) {
+	sites := alwaysSites()
+	for _, s := range sites {
+		if s == host {
+			return
+		}
+	}
+	saveAlwaysSites(append(sites, host))
 }
 
 // runToolLabel gives the label of a tool call without running it.
@@ -428,9 +740,7 @@ func firstLine(s string) string {
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		s = s[:i]
 	}
-	if len(s) > 120 {
-		s = s[:120]
-	}
+	s = cutText(s, 120)
 	return s
 }
 
@@ -455,17 +765,12 @@ func chatsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		items := []item{}
 		for _, f := range globClean(filepath.Join(chatsDir(), "*.json")) {
-			b, err := os.ReadFile(f)
-			if err != nil {
+			st, err := os.Stat(f)
+			if err != nil { // deleted in another tab meanwhile
 				continue
 			}
-			var c struct {
-				Title   string `json:"title"`
-				Updated any    `json:"updated"`
-			}
-			json.Unmarshal(b, &c)
-			st, _ := os.Stat(f)
-			items = append(items, item{strings.TrimSuffix(filepath.Base(f), ".json"), c.Title, c.Updated, st.ModTime()})
+			title, updated := chatHead(f)
+			items = append(items, item{strings.TrimSuffix(filepath.Base(f), ".json"), title, updated, st.ModTime()})
 		}
 		sort.Slice(items, func(i, j int) bool { return items[i].mod.After(items[j].mod) })
 		jsonOut(w, items)
@@ -493,7 +798,7 @@ func chatsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		os.MkdirAll(chatsDir(), 0o755)
-		if err := os.WriteFile(path+".tmp", b, 0o644); err != nil {
+		if err := os.WriteFile(path+".tmp", b, 0o600); err != nil {
 			jsonErr(w, 500, "the chat could not be saved: "+err.Error())
 			return
 		}
@@ -505,6 +810,45 @@ func chatsHandler(w http.ResponseWriter, r *http.Request) {
 	default:
 		jsonErr(w, 405, "wrong kind of request")
 	}
+}
+
+// chatHead reads a chat's title and date without reading its messages (which may hold pictures of
+// many megabytes): the page writes those two fields first.
+func chatHead(path string) (title string, updated any) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	dec := json.NewDecoder(f)
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return
+	}
+	for dec.More() {
+		k, err := dec.Token()
+		if err != nil {
+			return
+		}
+		switch k {
+		case "title":
+			if dec.Decode(&title) != nil {
+				return
+			}
+		case "updated":
+			if dec.Decode(&updated) != nil {
+				return
+			}
+		default: // only reached when the fields come in another order
+			var skip json.RawMessage
+			if dec.Decode(&skip) != nil {
+				return
+			}
+		}
+		if title != "" && updated != nil {
+			return
+		}
+	}
+	return
 }
 
 // modelVision: can the running model read pictures?

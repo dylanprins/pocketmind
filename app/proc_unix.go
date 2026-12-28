@@ -5,6 +5,8 @@ package main
 import (
 	"os"
 	"os/exec"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -52,3 +54,21 @@ func killTree(pid int) {
 }
 
 func hideWindow(c *exec.Cmd) {}
+
+// procStamp: when a process was started, in a form that never changes while it lives and that no
+// later process with the same number shares ("" when there is no such process).
+func procStamp(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	if b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); err == nil { // Linux: ticks since the start of the computer
+		s := string(b)
+		if i := strings.LastIndex(s, ")"); i >= 0 { // the name may hold spaces; the fields count from after it
+			if f := strings.Fields(s[i+1:]); len(f) > 19 {
+				return f[19]
+			}
+		}
+		return ""
+	}
+	return out("ps", "-o", "lstart=", "-p", strconv.Itoa(pid)) // Mac: the moment it was started
+}

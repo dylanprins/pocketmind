@@ -47,10 +47,17 @@ func newJob(kind, label, target string, total int64) *Job {
 	return j
 }
 
-func (j *Job) add(n int64)      { atomic.AddInt64(&j.DoneBytes, n) }
-func (j *Job) say(msg string)   { jobsMu.Lock(); j.Message = msg; jobsMu.Unlock() }
-func (j *Job) cancelled() bool  { select { case <-j.cancel: return true; default: return false } }
-func (j *Job) stop()            { j.once.Do(func() { close(j.cancel) }) }
+func (j *Job) add(n int64)    { atomic.AddInt64(&j.DoneBytes, n) }
+func (j *Job) say(msg string) { jobsMu.Lock(); j.Message = msg; jobsMu.Unlock() }
+func (j *Job) cancelled() bool {
+	select {
+	case <-j.cancel:
+		return true
+	default:
+		return false
+	}
+}
+func (j *Job) stop() { j.once.Do(func() { close(j.cancel) }) }
 func (j *Job) finish(err error) {
 	jobsMu.Lock()
 	defer jobsMu.Unlock()

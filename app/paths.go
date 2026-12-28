@@ -10,7 +10,7 @@ import (
 )
 
 // Version of the program. Shown in the page and by `pocketmind version`.
-const Version = "0.2.0"
+const Version = "0.3.0"
 
 // Ports: the engines keep the numbers the scripts used.
 const (
@@ -63,6 +63,9 @@ func initPaths() {
 	}
 	for _, d := range []string{"bin", "run", "logs", "speed"} {
 		os.MkdirAll(filepath.Join(aiDir, d), 0o755)
+	}
+	for _, d := range []string{"run", "logs"} { // the session key is in there: this user only
+		os.Chmod(filepath.Join(aiDir, d), 0o700)
 	}
 	dataDir = kitDir
 	if b, err := os.ReadFile(filepath.Join(aiDir, "data-dir")); err == nil {

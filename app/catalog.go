@@ -2,7 +2,6 @@ package main
 
 import (
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,7 +31,7 @@ type FileSrc struct {
 type Soft struct {
 	ID, OS, Variant, Path, URL string
 	Bytes                      int64
-	SHA, Unpack, Note          string
+	SHA                        string
 }
 
 var (
@@ -87,20 +86,17 @@ func loadCatalog() {
 	models, modelFiles, modelOrder, libraries, software = nil, map[string]FileSrc{}, nil, nil, nil
 	for _, f := range tsvRows(kit("catalog", "model-files.tsv"), 4) {
 		n, _ := strconv.ParseInt(f[2], 10, 64)
-		modelFiles[f[0]] = FileSrc{f[0], f[1], n, f[3]}
+		modelFiles[f[0]] = FileSrc{Path: f[0], URL: f[1], Bytes: n, SHA: f[3]}
 		modelOrder = append(modelOrder, f[0])
 	}
 	for _, f := range tsvRows(kit("catalog", "libraries.tsv"), 4) {
 		n, _ := strconv.ParseInt(f[2], 10, 64)
-		libraries = append(libraries, FileSrc{f[0], f[1], n, f[3]})
+		libraries = append(libraries, FileSrc{Path: f[0], URL: f[1], Bytes: n, SHA: f[3]})
 	}
 	for _, f := range tsvRows(kit("catalog", "software.tsv"), 8) {
 		n, _ := strconv.ParseInt(f[5], 10, 64)
-		s := Soft{ID: f[0], OS: f[1], Variant: f[2], Path: f[3], URL: f[4], Bytes: n, SHA: f[6], Unpack: f[7]}
-		if len(f) > 8 {
-			s.Note = f[8]
-		}
-		software = append(software, s)
+		// columns 8 and 9 (how it is packed, a note) are for people; the program goes by the file name
+		software = append(software, Soft{ID: f[0], OS: f[1], Variant: f[2], Path: f[3], URL: f[4], Bytes: n, SHA: f[6]})
 	}
 	stats := map[string]*Stats{}
 	for _, f := range tsvRows(kit("catalog", "model-stats.tsv"), 8) {
@@ -136,8 +132,6 @@ func modelNeeds(m *Model) []string {
 	switch {
 	case mtp == "-" || mtp == "builtin":
 		mtp = ""
-	case strings.HasPrefix(mtp, "dflash:"):
-		mtp = mtp[7:]
 	case strings.HasPrefix(mtp, "splash:"):
 		mtp = mtp[7:] + "/"
 	}
@@ -173,8 +167,6 @@ func findModel(name string) *Model {
 	}
 	return nil
 }
-
-func parentDir(d string) string { return filepath.Dir(d) }
 
 func capitalize(s string) string {
 	if s == "" {

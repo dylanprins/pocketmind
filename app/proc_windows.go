@@ -65,3 +65,21 @@ func killTree(pid int) {
 }
 
 func hideWindow(c *exec.Cmd) { c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true} }
+
+// procStamp: when a process was started, in a form that never changes while it lives and that no
+// later process with the same number shares ("" when there is no such process).
+func procStamp(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	h, err := syscall.OpenProcess(0x1000, false, uint32(pid)) // PROCESS_QUERY_LIMITED_INFORMATION
+	if err != nil {
+		return ""
+	}
+	defer syscall.CloseHandle(h)
+	var created, exited, kernel, user syscall.Filetime
+	if syscall.GetProcessTimes(h, &created, &exited, &kernel, &user) != nil {
+		return ""
+	}
+	return strconv.FormatInt(created.Nanoseconds(), 10)
+}

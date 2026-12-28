@@ -10,7 +10,7 @@ Your own memory is unreliable for facts, doses, procedures and numbers. For medi
 safety, survival, legal and technical facts, **search the offline library first** and base the
 answer on what you find. Always name the source article/page you used. If you cannot find it, say
 so clearly, then give your best general knowledge and mark it as unverified.
-For a real medical emergency, say: call 112 if phone lines work.
+For a real medical emergency, say: call the emergency number (112 in Europe) if phone lines work.
 
 ## What is on this drive (paths are inside the Pocketmind folder named at the end of these instructions)
 
@@ -22,6 +22,9 @@ Search matches words, not meaning: use specific terms, and try the English medic
 term. Read the article before answering; do not answer from the search result titles alone.
 Example: `library_search` with query `feline hyperthyroidism` and archive
 `wikivet.net_en_all_maxi_2026-07a`, then `library_read` the article it lists.
+
+The user chooses which archives to download. Call `library_list` to see which are on this drive;
+the table shows what can be there.
 
 | Topic | Archive (file name starts with) |
 |---|---|
@@ -42,18 +45,13 @@ Example: `library_search` with query `feline hyperthyroidism` and archive
 | Dutch dictionary | `wiktionary_nl` |
 | Linux / computers | `askubuntu.com`, `superuser.com`, `unix.stackexchange.com`, `archlinux_en` |
 | Programming docs | `devdocs_en_*` (python, pytorch, rust, javascript, cpp, bash, git, docker, numpy, pandas, man, sqlite) |
+| Maps (NL, BE, DE) | `maps_en_netherlands`, `maps_en_belgium`, `maps_en_germany` |
 
-### 2. Dutch websites: `knowledge/dutch-websites/` (plain HTML: use grep/read)
-- `www.denkvooruit.nl/`: **official Dutch government** crisis preparedness (emergency kit, what to do
-  during power/water/internet outages, evacuation, NL-Alert). Prefer this for NL-specific advice.
-- `www.thuisarts.nl/`: Dutch GP association (NHG) patient information: symptoms, when to see a
-  doctor, self-care. Prefer this for Dutch medical self-care questions.
-- `www.rodekruis.nl/ehbo/`: Dutch Red Cross first aid (EHBO) instructions.
-Search example: `grep -ril "brandwond" knowledge/dutch-websites/www.thuisarts.nl | head`
+The map archives are for the user to look at: tell them to open http://localhost:8090 in a browser.
 
-### 3. Guides about this kit: `README.md`, `guides/*.md`, `SOURCES.md`
+### 2. Guides about this kit: `README.md`, `guides/*.md`, `SOURCES.md`
 Read these when the user asks about the kit itself. Do not answer such questions from memory.
-- Which models are on the drive, how they differ, which one to use: `guides/MODELS.md`
+- Which models exist, how they differ, which one to use: `guides/MODELS.md`
   (the list itself is `catalog/models.tsv`).
 - What the library contains: `guides/KNOWLEDGE-AND-MAPS.md`.
 - Setup and problems per computer: `guides/MAC.md`, `guides/MACBOOK-NEO.md`, `guides/PC-LINUX.md`,
@@ -61,9 +59,6 @@ Read these when the user asks about the kit itself. Do not answer such questions
 - Everything is started from the Pocketmind program: the page it opens in the browser, or the text
   menu `pocketmind menu`. The program is `bin/pocketmind-mac` (Mac), `bin/pocketmind-linux` (Linux)
   or `bin\pocketmind.exe` (Windows); `pocketmind help` lists its commands.
-
-### 4. Maps: `maps/`
-`maps/kiwix-maps/*.zim` (NL, BE, DE) open in the Kiwix app or at http://localhost:8090.
 
 ## Coding
 When the user asks you to code, work in their project folder as a normal coding agent. Offline

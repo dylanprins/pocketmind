@@ -24,6 +24,15 @@ func ttyRaw() {
 	procSetMode.Call(uintptr(o), uintptr(ttyOutMode|0x4|0x1))                // virtual terminal output
 }
 
+// ttyColours lets the plain Windows console understand the codes that progress lines use.
+func ttyColours() {
+	var mode uint32
+	o := syscall.Handle(os.Stdout.Fd())
+	if r, _, _ := procGetMode.Call(uintptr(o), uintptr(unsafe.Pointer(&mode))); r != 0 {
+		procSetMode.Call(uintptr(o), uintptr(mode|0x4))
+	}
+}
+
 func ttyRestore() {
 	procSetMode.Call(uintptr(syscall.Handle(os.Stdin.Fd())), uintptr(ttyInMode))
 	procSetMode.Call(uintptr(syscall.Handle(os.Stdout.Fd())), uintptr(ttyOutMode))
@@ -31,10 +40,10 @@ func ttyRestore() {
 
 func ttySize() (rows, cols int) {
 	var info struct {
-		SizeX, SizeY, CurX, CurY       int16
-		Attr                           uint16
-		Left, Top, Right, Bottom       int16
-		MaxX, MaxY                     int16
+		SizeX, SizeY, CurX, CurY int16
+		Attr                     uint16
+		Left, Top, Right, Bottom int16
+		MaxX, MaxY               int16
 	}
 	r, _, _ := procScreenInfo.Call(uintptr(syscall.Handle(os.Stdout.Fd())), uintptr(unsafe.Pointer(&info)))
 	if r == 0 {

@@ -15,7 +15,7 @@ func say(format string, a ...any) { fmt.Printf("  "+format+"\n", a...) }
 func fail(err error) int          { fmt.Fprintln(os.Stderr, "  ✗ "+err.Error()); return 1 }
 
 func askYes(q string) bool {
-	if os.Getenv("KIT_YES") == "1" {
+	if os.Getenv("POCKETMIND_YES") == "1" {
 		return true
 	}
 	fmt.Printf("  %s [y/N] ", q)
@@ -143,6 +143,27 @@ func uiAlive(base string) bool {
 	return r.StatusCode == 200
 }
 
+// askInstallHermes installs Hermes when it is not there yet, after saying what that means and asking.
+func askInstallHermes() error {
+	if hermesInstalled() {
+		return nil
+	}
+	say("Hermes Agent is a separate program by Nous Research (hermesagent.com). It is downloaded from its makers: about 6 GB on this computer, several minutes.")
+	if !askYes("Download and install Hermes now?") {
+		return fmt.Errorf("Hermes was not installed")
+	}
+	return installHermes(nil)
+}
+
+// openPage: the address of the running Pocketmind page and its key ("" when none is open).
+func openPage() (base, key string) {
+	u := readTrim(runf("ui.url"))
+	if i := strings.Index(u, "/?k="); i > 0 {
+		return u[:i], u[i+4:]
+	}
+	return "", ""
+}
+
 func arg(a []string, i int) string {
 	if len(a) > i {
 		return a[i]
@@ -158,6 +179,7 @@ func run(a []string) int {
 		return cmdWeb(a[1:])
 	}
 	initPaths()
+	ttyColours()
 	loadCatalog()
 	if len(models) == 0 && cmd != "version" {
 		return fail(fmt.Errorf("the catalog was not found next to the program (looked in %s)", kit("catalog")))
@@ -165,19 +187,16 @@ func run(a []string) int {
 	switch cmd {
 	case "", "serve", "app":
 		// already open on this computer? then just show its page again
-		if u := readTrim(runf("ui.url")); u != "" && cmd != "serve" {
-			if i := strings.Index(u, "/?k="); i > 0 && uiAlive(u[:i]) {
-				openBrowser(u)
-				return 0
-			}
+		if base, key := openPage(); base != "" && cmd != "serve" && uiAlive(base) {
+			openBrowser(base + "/?k=" + key)
+			return 0
 		}
 		if err := serve(arg(a, 1) != "--no-open"); err != nil {
 			return fail(err)
 		}
 	case "quit": // pocketmind quit [--stop]: end the running program (used by the menu bar and tray icons)
-		u := readTrim(runf("ui.url"))
-		i := strings.Index(u, "/?k=")
-		if i < 0 || !uiAlive(u[:i]) {
+		base, key := openPage()
+		if base == "" || !uiAlive(base) {
 			say("Pocketmind is not open.")
 			return 0
 		}
@@ -185,8 +204,8 @@ func run(a []string) int {
 		if arg(a, 1) == "--stop" {
 			body = `{"stop":true}`
 		}
-		req, _ := http.NewRequest("POST", u[:i]+"/api/quit", strings.NewReader(body))
-		req.Header.Set("X-PM-Token", u[i+4:])
+		req, _ := http.NewRequest("POST", base+"/api/quit", strings.NewReader(body))
+		req.Header.Set("X-PM-Token", key)
 		req.Header.Set("Content-Type", "application/json")
 		r, err := (&http.Client{Timeout: 60 * time.Second}).Do(req)
 		if err != nil {
@@ -195,14 +214,13 @@ func run(a []string) int {
 		r.Body.Close()
 		say("Pocketmind is closed.")
 	case "stats": // pocketmind stats [--json]: the live figures of the running program
-		u := readTrim(runf("ui.url"))
-		i := strings.Index(u, "/?k=")
-		if i < 0 {
+		base, key := openPage()
+		if base == "" {
 			say("Pocketmind is not open.")
 			return 1
 		}
-		req, _ := http.NewRequest("GET", u[:i]+"/api/stats", nil)
-		req.Header.Set("X-PM-Token", u[i+4:])
+		req, _ := http.NewRequest("GET", base+"/api/stats", nil)
+		req.Header.Set("X-PM-Token", key)
 		r, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
 		if err != nil {
 			say("Pocketmind is not open.")
@@ -314,7 +332,7 @@ func run(a []string) int {
 			say("Nothing was deleted.")
 			return 1
 		}
-		if _, err := removePack(p); err != nil {
+		if err := removePack(p); err != nil {
 			return fail(err)
 		}
 		say("✓ %s was removed from the drive.", p.label())
@@ -343,10 +361,9 @@ func run(a []string) int {
 				return 0
 			}
 			f := *l
-			if err := follow(runJob("library", libName(f), f.Path, f.Bytes, func(j *Job) error { return fetchAll([]FileSrc{f}, libPath, j) })); err != nil {
+			if err := follow(downloadLibrary(f)); err != nil {
 				return fail(err)
 			}
-			refreshKiwix()
 			say("✓ %s is on the drive.", libName(f))
 			return 0
 		}
@@ -359,8 +376,9 @@ func run(a []string) int {
 			say("Nothing was deleted.")
 			return 1
 		}
-		os.Remove(libFile(*l))
-		refreshKiwix()
+		if err := removeLibrary(*l); err != nil {
+			return fail(err)
+		}
 		say("✓ %s was removed.", libName(*l))
 	case "location":
 		switch p := arg(a, 1); p {
@@ -409,26 +427,16 @@ func run(a []string) int {
 	case "hermes":
 		switch arg(a, 1) {
 		case "install":
-			say("Hermes Agent is a separate program by Nous Research (hermesagent.com). It is downloaded from its makers: about 6 GB on this computer, several minutes.")
-			if !hermesInstalled() && !askYes("Download and install Hermes now?") {
-				return 1
-			}
-			if err := installHermes(nil); err != nil {
+			if err := askInstallHermes(); err != nil {
 				return fail(err)
 			}
 			say("✓ Hermes is installed.")
 		case "chat", "":
-			if err := ensureReady(""); err != nil {
+			if err := ensureReady(); err != nil {
 				return fail(err)
 			}
-			if !hermesInstalled() {
-				say("Hermes Agent is a separate program by Nous Research (hermesagent.com). It is downloaded from its makers: about 6 GB on this computer, several minutes.")
-				if !askYes("Download and install Hermes now?") {
-					return 1
-				}
-				if err := installHermes(nil); err != nil {
-					return fail(err)
-				}
+			if err := askInstallHermes(); err != nil {
+				return fail(err)
 			}
 			link, err := hermesChatLink()
 			if err != nil {
@@ -479,7 +487,7 @@ func run(a []string) int {
 			return fail(err)
 		}
 		say("✓ %s", j.Message)
-	case "text", "pdf-text": // pocketmind text FILE: print the text of a document (PDF, Word, Excel...)
+	case "text": // pocketmind text FILE: print the text of a document (PDF, Word, Excel...)
 		b, err := os.ReadFile(arg(a, 1))
 		if err != nil {
 			return fail(err)

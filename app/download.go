@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,6 +27,64 @@ func fetchFile(f FileSrc, dest string, j *Job) error {
 	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
+	}
+	if f.SHA == "" {
+		return fmt.Errorf("%s has no checksum in the catalog, so it is not downloaded", filepath.Base(dest))
+	}
+	// One download per file at a time: within this program, and across programs (the page and an
+	// agent's terminal can both want the same model). The second one waits, then finds the file there.
+	told := false
+	wait := func() error {
+		if j != nil && j.cancelled() {
+			return errors.New("cancelled")
+		}
+		if j != nil {
+			j.say("waiting for another download of " + filepath.Base(dest))
+		} else if !told {
+			fmt.Println("  Waiting for another download of", filepath.Base(dest), "...")
+			told = true
+		}
+		time.Sleep(time.Second)
+		return nil
+	}
+	for {
+		if _, busy := flights.LoadOrStore(dest, true); !busy {
+			break
+		}
+		if err := wait(); err != nil {
+			return err
+		}
+	}
+	defer flights.Delete(dest)
+	lock := dest + ".lock" // holds the number and start time of the program that is downloading
+	for !exists(dest) {
+		lf, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			fmt.Fprintf(lf, "%d %s", os.Getpid(), procStamp(os.Getpid()))
+			lf.Close()
+			defer os.Remove(lock)
+			break
+		}
+		if !os.IsExist(err) {
+			return err
+		}
+		pid, stamp, _ := strings.Cut(readTrim(lock), " ")
+		n := atoiSafe(pid)
+		st, serr := os.Stat(lock)
+		fresh := serr == nil && time.Since(st.ModTime()) < 10*time.Second // just made, perhaps not written yet
+		if !fresh && (n == os.Getpid() || !sameProc(n, stamp)) {
+			// left by a program that is gone (also: on another computer, or before a restart)
+			if err := os.Remove(lock); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("an old lock file is in the way and cannot be removed: %s", lock)
+			}
+			continue
+		}
+		if err := wait(); err != nil {
+			return err
+		}
+	}
+	if exists(dest) {
+		return nil
 	}
 	part := dest + ".part"
 	var lastErr error
@@ -86,18 +146,16 @@ func fetchFile(f FileSrc, dest string, j *Job) error {
 				}
 			}
 		}
-		if f.SHA != "" {
-			if j != nil {
-				j.say("checking " + filepath.Base(dest))
-			}
-			got, err := sha256File(part)
-			if err != nil {
-				return err
-			}
-			if got != f.SHA {
-				os.Remove(part)
-				return fmt.Errorf("%s arrived damaged and was deleted; try again", filepath.Base(dest))
-			}
+		if j != nil {
+			j.say("checking " + filepath.Base(dest))
+		}
+		got, err := sha256File(part)
+		if err != nil {
+			return err
+		}
+		if got != f.SHA {
+			os.Remove(part)
+			return fmt.Errorf("%s arrived damaged and was deleted; try again", filepath.Base(dest))
 		}
 		return os.Rename(part, dest)
 	}
@@ -106,6 +164,8 @@ func fetchFile(f FileSrc, dest string, j *Job) error {
 	}
 	return fmt.Errorf("could not download %s: %v", filepath.Base(dest), lastErr)
 }
+
+var flights sync.Map // files this program is downloading right now
 
 func copyProgress(dst io.Writer, src io.Reader, j *Job) error {
 	buf := make([]byte, 1<<20)
@@ -147,6 +207,11 @@ func sha256File(p string) (string, error) {
 // fetchAll downloads a list of files into a base folder (paths are relative to it).
 func fetchAll(files []FileSrc, base func(string) string, j *Job) error {
 	need := sumBytes(files)
+	for _, f := range files { // what an interrupted download already fetched needs no room again
+		if st, err := os.Stat(base(f.Path) + ".part"); err == nil {
+			need -= st.Size()
+		}
+	}
 	if free := freeBytes(dataDir); free > 0 && need+2e9 > free {
 		return fmt.Errorf("not enough room on the drive: %s free, %s needed", gbText(free), gbText(need))
 	}

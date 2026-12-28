@@ -55,7 +55,7 @@ func freeBytes(dir string) int64 {
 				return int64(free)
 			}
 		}
-		up := parentDir(d)
+		up := filepath.Dir(d)
 		if up == d {
 			return 0
 		}

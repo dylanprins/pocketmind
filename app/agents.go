@@ -6,13 +6,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
 )
-
-func selfPath() string { return cliPath() }
 
 func jsonText(v any) string { b, _ := json.MarshalIndent(v, "", "  "); return string(b) + "\n" }
 
@@ -27,10 +26,12 @@ func writeAgentConfig() {
 	allow := []string{"mcp__library", "Read", "Glob", "Grep"}
 	mcp := map[string]any{"mcpServers": map[string]any{}}
 	if isOffline() {
-		mcp = map[string]any{"mcpServers": map[string]any{"library": map[string]any{"command": selfPath(), "args": []string{"mcp-library"}}}}
+		mcp = map[string]any{"mcpServers": map[string]any{"library": map[string]any{"command": cliPath(), "args": []string{"mcp-library"}}}}
 	} else {
-		writeWebWrapper(selfPath())
-		allow = append(allow, "Bash(web search:*)", "Bash(web read:*)", "Bash(web check)")
+		writeWebWrapper(cliPath())
+		// Searching is free. Opening a page asks, as in any Claude Code: with reading pre-approved, a
+		// planted instruction could otherwise read a file and send it out without a question.
+		allow = append(allow, "Bash(web search:*)", "Bash(web check)")
 	}
 	writeFile(ai("mcp.json"), jsonText(mcp))
 	writeFile(own("pi-agent", "mcp.json"), jsonText(mcp))
@@ -46,7 +47,7 @@ func writeAgentConfig() {
 	deny := []string{}
 	if es, err := os.ReadDir(kitDir); err == nil {
 		for _, e := range es {
-			p := "/" + filepath.ToSlash(kit(e.Name())) // "//Volumes/..." = from the root of the disk
+			p := absRule(kit(e.Name()))
 			switch {
 			case e.Name() == "home" || strings.HasPrefix(e.Name(), "._"):
 			case e.IsDir():
@@ -56,23 +57,78 @@ func writeAgentConfig() {
 			}
 		}
 	}
+	// reading is never asked about, so the places where keys and passwords live are closed
+	for _, p := range []string{"~/.ssh/**", "~/.aws/**", "~/.gnupg/**", "~/.kube/**", "~/.config/gh/**", "~/.config/gcloud/**", "~/.azure/**",
+		"~/.docker/config.json", "~/.netrc", "~/.npmrc", "~/.pypirc", "~/.git-credentials", "~/Library/Keychains/**",
+		"~/AppData/Roaming/Microsoft/Credentials/**", "//**/.env", "//**/.env.*", "~/**/.env", "~/**/.env.*", "**/.env", "**/.env.*", absRule(ai("run")) + "/**"} {
+		deny = append(deny, "Read("+p+")")
+	}
 	writeFile(filepath.Join(cc, "settings.json"), jsonText(map[string]any{"permissions": map[string]any{
 		"allow": allow, "deny": deny, "defaultMode": "default"},
 		"skipDangerousModePermissionPrompt": true}))
 }
 
+// kitLabel names a work folder by its place on the drive ("home/workspace"), which is the same on
+// every computer. "" for a folder that is not on the drive.
+func kitLabel(wd string) string {
+	rel, err := filepath.Rel(kitDir, wd)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}
+
+var notPlain = regexp.MustCompile(`[^A-Za-z0-9]`)
+
+// driveName is the one name under which an agent files the sessions (and Claude Code its memory) of
+// a work folder on the drive. The agents would name them after the folder's full path, and the drive
+// has another path on every system (/Volumes/NAME, E:\, /media/...); with this name there is one
+// copy, found from each of them. "" for a folder that is not on the drive.
+func driveName(wd string) string {
+	label := kitLabel(wd)
+	if label == "" {
+		return ""
+	}
+	return "drive-" + notPlain.ReplaceAllString(label, "-")
+}
+
+// claudeProject returns that name for Claude Code, and moves there once what an earlier version
+// filed under the full path on this system.
+func claudeProject(wd string) string {
+	name := driveName(wd)
+	if name == "" {
+		return ""
+	}
+	projects := own("claude-config", "projects")
+	if old := filepath.Join(projects, notPlain.ReplaceAllString(wd, "-")); isDir(old) && !exists(filepath.Join(projects, name)) {
+		os.Rename(old, filepath.Join(projects, name))
+	}
+	return name
+}
+
+// absRule writes a path the way Claude Code's permission rules want a full path: "//Users/me/x",
+// and on Windows "//c/Users/me/x" for C:\Users\me\x.
+func absRule(p string) string {
+	p = filepath.ToSlash(p)
+	if len(p) >= 2 && p[1] == ':' {
+		return "//" + strings.ToLower(p[:1]) + p[2:]
+	}
+	return "/" + p
+}
+
 // ensureReady makes sure a model is running and answering (starting the recommended one when none is).
-func ensureReady(name string) error {
+func ensureReady() error {
 	if modelState() == "off" {
-		if name == "" {
-			if r := recommended(); r != nil {
-				name = r.Name
+		name := ""
+		if r := recommended(); r != nil {
+			name = r.Name
+		}
+		if m := resolve(name); m != nil && !m.have() {
+			if !askYes(fmt.Sprintf("%s is not on the drive yet. Download it (%s)?", m.Fam, gbText(sumBytes(m.missing())))) {
+				return fmt.Errorf("no model is running; start one from the Pocketmind page first")
 			}
 		}
-		fmt.Println("  Starting", name, "...")
-		if _, err := startModel(name, nil); err != nil {
-			return err
-		}
+		return follow(startModelJob(name)) // waits until it answers, and starts the library in offline mode
 	}
 	if err := waitReady(nil, 15*time.Minute); err != nil {
 		return err
@@ -143,7 +199,7 @@ func runClaude(wd, mode string, extra []string) error {
 			return err
 		}
 	}
-	if err := ensureReady(""); err != nil {
+	if err := ensureReady(); err != nil {
 		return err
 	}
 	writeAgentConfig()
@@ -174,6 +230,11 @@ func runClaude(wd, mode string, extra []string) error {
 		"CLAUDE_CODE_MAX_CONTEXT_TOKENS", strconv.Itoa(ctx), "CLAUDE_CODE_MAX_OUTPUT_TOKENS", strconv.Itoa(maxOut),
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1", "DISABLE_AUTOUPDATER", "1", "DISABLE_TELEMETRY", "1", "DISABLE_ERROR_REPORTING", "1",
 		"ENABLE_TOOL_SEARCH", "false", "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS", "1", "CLAUDE_CODE_DISABLE_WORKFLOWS", "1")
+	if name := claudeProject(wd); name != "" {
+		// Not in Claude Code's documentation; read from the program and tried (2.1.352): sessions and
+		// memory go to projects/<this name> instead of a name made from the folder's path.
+		env = setEnv(env, "CLAUDE_CODE_PROJECT_DIR_NAME", name)
+	}
 	if gb := `C:\Program Files\Git\bin\bash.exe`; runtime.GOOS == "windows" && exists(gb) {
 		env = setEnv(env, "CLAUDE_CODE_GIT_BASH_PATH", gb)
 	}
@@ -184,7 +245,7 @@ func runClaude(wd, mode string, extra []string) error {
 	if !isOffline() { // normal mode: a general assistant with web search
 		note = "web search on"
 		env = setEnv(env, "PATH", pathWith(ai("web-bin")))
-	} else { // offline mode: the library tool, and the kit folder readable for its Dutch sites and guides
+	} else { // offline mode: the library tool, and the kit folder readable for its guides
 		args = append(args, "--add-dir", kitDir)
 	}
 	args = append(args, "--append-system-prompt", instructions())
@@ -202,7 +263,7 @@ func runPi(wd string, extra []string) error {
 		return err
 	}
 	installPiTools(nil)
-	if err := ensureReady(""); err != nil {
+	if err := ensureReady(); err != nil {
 		return err
 	}
 	writeAgentConfig()
@@ -214,6 +275,9 @@ func runPi(wd string, extra []string) error {
 	}
 	env := setEnv(os.Environ(), "PI_CODING_AGENT_DIR", own("pi-agent"), "PI_OFFLINE", "1") // PI_OFFLINE: no requests to pi.dev
 	args := []string{"--model", "kit/" + apiModel()}
+	if name := driveName(wd); name != "" { // a folder on the drive: its sessions in one place on every system
+		args = append(args, "--session-dir", own("pi-agent", "sessions", name))
+	}
 	note := "offline mode: library on the drive, no internet"
 	path := pathWith(ai("tools")) // fd and ripgrep
 	if !isOffline() {

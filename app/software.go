@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 // softRow finds the catalog row of a third-party program for this computer.
@@ -36,7 +37,7 @@ func ensureSoft(id, variant string, j *Job) (string, error) {
 		if j != nil {
 			j.say("downloading " + filepath.Base(dest))
 		}
-		if err := fetchFile(FileSrc{s.Path, s.URL, s.Bytes, s.SHA}, dest, j); err != nil {
+		if err := fetchFile(FileSrc{Path: s.Path, URL: s.URL, Bytes: s.Bytes, SHA: s.SHA}, dest, j); err != nil {
 			return "", err
 		}
 	}
@@ -165,15 +166,44 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	}
 	defer in.Close()
 	os.MkdirAll(filepath.Dir(dst), 0o755)
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	part := dst + ".part" // the final name appears only when the whole file is there
+	out, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(out, in); err != nil {
 		out.Close()
+		os.Remove(part)
 		return err
 	}
-	return out.Close()
+	if err := out.Close(); err != nil {
+		os.Remove(part)
+		return err
+	}
+	return os.Rename(part, dst)
+}
+
+// unpackWhole unpacks an archive beside its place and moves the result there whole, so a
+// broken-off unpack never counts as installed.
+func unpackWhole(archive, dest string, strip int) error {
+	fresh := dest + ".new"
+	os.RemoveAll(fresh)
+	if err := unpack(archive, fresh, strip); err != nil {
+		os.RemoveAll(fresh)
+		return err
+	}
+	os.RemoveAll(dest)
+	for try := 0; ; try++ { // Windows may hold fresh files for a moment while it scans them
+		err := os.Rename(fresh, dest)
+		if err == nil {
+			return nil
+		}
+		if try == 5 {
+			os.RemoveAll(fresh)
+			return err
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 // copyTree copies a folder with everything in it (not the "._name" companion files of a Mac).
@@ -232,9 +262,11 @@ func installLlama(j *Job) error {
 		return err
 	}
 	if v == "cuda" {
-		if c, err := ensureSoft("llama-cudart", "cuda", j); err == nil {
-			unpack(c, ai("bin"), strip)
-		} else {
+		c, err := ensureSoft("llama-cudart", "cuda", j)
+		if err != nil {
+			return err
+		}
+		if err := unpack(c, ai("bin"), strip); err != nil {
 			return err
 		}
 	}
@@ -299,7 +331,9 @@ func installKiwix(j *Job) error {
 	es, _ := os.ReadDir(tmp)
 	for _, e := range es { // the programs, and on Windows the libraries they need beside them
 		if !e.IsDir() {
-			copyFile(filepath.Join(tmp, e.Name()), ai("bin", e.Name()), 0o755)
+			if err := copyFile(filepath.Join(tmp, e.Name()), ai("bin", e.Name()), 0o755); err != nil {
+				return err
+			}
 		}
 	}
 	unquarantine(ai("bin"))
@@ -336,8 +370,7 @@ func installPi(j *Job) error {
 	if runtime.GOOS == "windows" {
 		strip = 0
 	}
-	os.RemoveAll(ai("pi"))
-	if err := unpack(a, ai("pi"), strip); err != nil {
+	if err := unpackWhole(a, ai("pi"), strip); err != nil {
 		return err
 	}
 	unquarantine(ai("pi"))

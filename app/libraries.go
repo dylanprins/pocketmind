@@ -12,43 +12,67 @@ import (
 
 func libName(f FileSrc) string { return strings.TrimSuffix(filepath.Base(f.Path), ".zim") }
 
-// libFile: where an archive is on this computer ("" when it is not). The map archives of the old
-// kit layout live in maps/kiwix-maps.
+// libFile: where an archive is on this computer ("" when it is not).
 func libFile(f FileSrc) string {
 	if p := libPath(f.Path); exists(p) {
-		return p
-	}
-	if p := kit("maps", "kiwix-maps", filepath.Base(f.Path)); exists(p) {
 		return p
 	}
 	return ""
 }
 
 func findLibrary(part string) *FileSrc {
+	if part == "" { // every name contains "": that would pick the first archive
+		return nil
+	}
 	for i := range libraries {
-		if libraries[i].Path == part || strings.Contains(libraries[i].Path, part) {
+		if strings.Contains(libraries[i].Path, part) {
 			return &libraries[i]
 		}
 	}
 	return nil
 }
 
+// downloadLibrary fetches an archive as a job and makes the library server see it.
+func downloadLibrary(f FileSrc) *Job {
+	return runJob("library", "Downloading "+libName(f), f.Path, f.Bytes, func(j *Job) error {
+		if err := fetchAll([]FileSrc{f}, libPath, j); err != nil {
+			return err
+		}
+		refreshKiwix()
+		return nil
+	})
+}
+
+// removeLibrary deletes an archive from the drive. The library server is stopped first: on Windows
+// a file it holds open cannot be deleted.
+func removeLibrary(l FileSrc) error {
+	was := kiwixState() == "ready"
+	stopKiwix()
+	err := os.Remove(libFile(l))
+	os.Remove(runf("kiwix.sig")) // the list of archives is built again
+	if was && len(zimFiles()) > 0 {
+		startKiwix(nil)
+	}
+	return err
+}
+
 func zimFiles() []string {
-	return append(globClean(data("knowledge", "zim", "*.zim")), globClean(kit("maps", "kiwix-maps", "*.zim"))...)
+	return globClean(data("knowledge", "zim", "*.zim"))
 }
 
 func kiwixState() string {
-	if pidAlive(readInt(runf("kiwix.pid"), 0)) {
+	if ourPid("kiwix") != 0 {
 		return "ready"
 	}
 	return "off"
 }
 
 func stopKiwix() {
-	if pid := readInt(runf("kiwix.pid"), 0); pidAlive(pid) {
+	if pid := ourPidNow("kiwix"); pid != 0 {
 		killTree(pid)
 	}
 	os.Remove(runf("kiwix.pid"))
+	os.Remove(runf("kiwix.stamp"))
 }
 
 // startKiwix starts the library server. The list of archives is rebuilt only when the files changed.
@@ -93,7 +117,7 @@ func startKiwix(j *Job) error {
 	if err != nil {
 		return err
 	}
-	writeFile(runf("kiwix.pid"), strconv.Itoa(pid))
+	notePid("kiwix", pid)
 	for i := 0; i < 40 && !portOpen(portKiwix); i++ {
 		time.Sleep(250 * time.Millisecond)
 	}

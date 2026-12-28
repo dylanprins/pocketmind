@@ -175,7 +175,7 @@ async function act(key, path, body = {}) {
 // ------------------------------------------------------ state and polling
 
 const S = {
-  state: null, models: null, engines: null, libraries: null, software: null, jobs: [], guides: null,
+  state: null, models: null, engines: null, libraries: null, software: null, sites: null, jobs: [], guides: null,
   busy: new Set(),
   starting: null,        // { family, since } between pressing Start and the server saying "loading"
   open: new Set(),       // model families with their versions unfolded
@@ -634,16 +634,17 @@ function renderRoom() {
 // ------------------------------------------------------------------- chat
 
 const OLD = 'pm.chat.';  // chats used to be kept in the browser under this name
-const newDraft = () => ({ tools: true, folders: [], messages: [] });
-/* A chat: { id, title, updated, tools, folders: [path], messages: [
+const newDraft = () => ({ tools: true, folders: [], sites: [], messages: [] });
+/* A chat: { id, title, updated, tools, folders: [path], sites: [host], messages: [
      { role: 'user', content, files: [{ kind: 'text', name, text, pages, truncated } or { kind: 'image', name, url }] },
      { role: 'assistant', content, thinking, note, steps: [{ id, name, label, at, ok, summary }] } ] }
    `at` is the place in `content` where the step happened.
+   `sites` may be opened in this chat without asking.
    `context` is { used, model }: the tokens it took up at its last answer, and which model counted them. */
 let chats = [];        // newest first. Without `messages` it is on the drive and has not been opened yet
 let current = null;    // null = a new chat that has nothing in it yet
 let draft = newDraft();  // what is chosen for that new chat; it becomes the chat with the first message
-let answering = null;  // { chat, msg, stop, draw }
+let answering = null;  // { chat, msg, stop, draw, question }. `question` is { id, step, address, host }: a page the model may open only if you allow it
 let attached = [];     // files for the next message; one that is still being read has `stop` instead of its content
 const reading = () => attached.some(f => f.stop);
 const shown = () => current || draft;
@@ -655,7 +656,7 @@ const unsaved = new Set();
 const saving = new Map();  // chat -> the save that is busy; one at a time, so an older one never lands last
 let saveTimer = 0;
 let changes = 0;             // counts saves and deletes, to notice a list that was asked for before one
-const chatData = ({ id, title, updated, tools, folders, messages, context }) => ({ id, title, updated, tools, folders, messages, context });
+const chatData = ({ id, title, updated, tools, folders, sites, messages, context }) => ({ id, title, updated, tools, folders, sites, messages, context });
 
 function saveChat(chat) {
   if (!chats.includes(chat) || !chat.messages || S.quit) return;
@@ -736,7 +737,7 @@ async function openMessages(chat) {
     if (inUse(chat)) return;  // a message was sent meanwhile
     if (!data || typeof data !== 'object') throw new Error('This chat could not be read.');
     Object.assign(chat, { title: data.title || chat.title, tools: data.tools !== false,
-      folders: Array.isArray(data.folders) ? data.folders : [], messages: Array.isArray(data.messages) ? data.messages : [], context: data.context });
+      folders: Array.isArray(data.folders) ? data.folders : [], sites: Array.isArray(data.sites) ? data.sites : [], messages: Array.isArray(data.messages) ? data.messages : [], context: data.context });
   } catch (err) {
     chat.failed = true;
     if (err.lost) showError(err);
@@ -773,7 +774,8 @@ function split(msg) {
 function fileText(file) {
   const longest = Math.max(2, ...(file.text.match(/`+/g) || []).map(run => run.length));
   const fence = '`'.repeat(longest + 1);  // longer than any inside, so the file cannot end its own block
-  return `Attached file ${file.name}:\n${fence}\n${file.text}${file.text.endsWith('\n') ? '' : '\n'}${fence}`;
+  const name = file.name.replace(/[\r\n`]+/g, ' ');  // a name with line breaks could end the block early
+  return `Attached file ${name}:\n${fence}\n${file.text}${file.text.endsWith('\n') ? '' : '\n'}${fence}`;
 }
 function userContent(msg) {
   if (!msg.files?.length) return msg.content;
@@ -800,7 +802,7 @@ function history(chat, upTo) {
   return out;
 }
 
-/** The program tells what it is doing for the answer: a step starts or ends. */
+/** The program tells what it is doing for the answer: a step starts, needs your permission, or ends. */
 function takeStep(msg, pm) {
   if (pm.type === 'tool_start') {
     (msg.steps ||= []).push({ id: pm.id, name: pm.name, label: pm.label || pm.name || 'Working', at: msg.content.length });
@@ -808,6 +810,39 @@ function takeStep(msg, pm) {
   } else if (pm.type === 'tool_end') {
     const step = msg.steps?.findLast(s => s.id === pm.id && s.ok === undefined);
     if (step) { step.ok = pm.ok !== false; step.summary = pm.summary || ''; }
+    if (answering.question?.step === pm.id) setQuestion(null);
+  } else if (pm.type === 'ask') {
+    setQuestion({ id: pm.id, step: pm.step, address: String(pm.address || ''), host: pm.host });
+  } else if (pm.type === 'site_allowed' && pm.scope === 'chat' && pm.host) {  // the program keeps the ones for always
+    const { chat } = answering;
+    chat.sites = [...new Set([...chat.sites || [], pm.host])];
+    saveChat(chat);
+  }
+}
+
+const QUESTION = 'The model wants to open a page it was not given:';
+
+/** The open question belongs to the answer being written and not to the chat, so it is never saved. */
+function setQuestion(question) {
+  answering.question = question;
+  // Said from outside the messages: those are marked busy during an answer, and screen readers skip them then
+  $('question-said').textContent = question ? `${QUESTION} ${question.address}` : '';
+}
+
+/** `allow` is once, chat (this site in this chat), always (this site) or no. */
+async function decide(question, allow) {
+  const turn = answering;
+  if (turn?.question !== question) return;
+  setQuestion(null);
+  turn.draw?.();
+  $('main').focus({ preventScroll: true });  // the button is gone. Not the message box: then the next question would not get focus
+  try {
+    await request('chat/approve', { id: question.id, allow });
+  } catch (err) {
+    if (err.status === 404) return;  // too late, the program went on without it
+    showError(err);
+    const waits = turn.msg.steps?.some(s => s.id === question.step && s.ok === undefined);
+    if (answering === turn && !turn.question && waits) { setQuestion(question); drawSoon(); }
   }
 }
 
@@ -822,7 +857,7 @@ async function answer(chat, msg) {
   scrollDown(true);
   let ended = false, note = '';
   try {
-    const res = await request('chat', { chat: chat.id, messages: history(chat, msg), tools: chat.tools, folders: chat.folders }, { signal: stop.signal });
+    const res = await request('chat', { chat: chat.id, messages: history(chat, msg), tools: chat.tools, folders: chat.folders, sites: chat.sites || [] }, { signal: stop.signal });
     const reader = res.body.getReader(), decoder = new TextDecoder();
     let rest = '';
     while (!ended) {
@@ -858,6 +893,7 @@ async function answer(chat, msg) {
   if (note) msg.note = note; else delete msg.note;
   if (!msg.thinking) delete msg.thinking;
   chat.updated = Date.now();
+  setQuestion(null);
   answering = null;
   if (counting?.chat === chat) counting.ended = Date.now();
   saveChat(chat);
@@ -870,10 +906,14 @@ function drawSoon() {
   if (drawTimer) return;
   drawTimer = setTimeout(() => {
     drawTimer = 0;
-    if (!answering || answering.chat !== current || !answering.draw || held) return;
-    const down = atBottom();
+    if (!answering || answering.chat !== current || !answering.draw) return;
+    if (held) { drawSoon(); return; }  // a question can be the last thing for minutes, so it must not be skipped
+    const down = atBottom(), old = document.querySelector('.question');
     answering.draw();
     scrollDown(down);
+    const now = document.querySelector('.question');
+    // Never while the message box is in use, or an Enter meant for it would give permission
+    if (now && now !== old && down && document.activeElement !== $('input')) now.querySelector('button').focus({ preventScroll: true });
   }, 80);
 }
 const atBottom = () => { const el = $('chat-scroll'); return el.scrollHeight - el.scrollTop - el.clientHeight < 80; };
@@ -1023,10 +1063,25 @@ const chip = (label, title, note, key, remove) => h('li', { class: 'chip', title
 // Drawing
 
 function stepNode(step, live) {
-  const busy = live && step.ok === undefined;
+  const busy = live && step.ok === undefined, asks = busy && answering.question?.step === step.id;
   return h('div', { class: 'step' }, h('span', null, step.label), ' ',
-    busy ? h('span', { class: 'working', role: 'img', 'aria-label': 'busy' })
+    busy ? h('span', { class: asks ? 'working asks' : 'working', role: 'img', 'aria-label': asks ? 'waiting for you' : 'busy' })
       : h('span', { class: 'quiet' }, step.ok === undefined ? 'Not finished' : step.summary || (step.ok ? 'Done' : 'Did not work')));
+}
+
+/** May the model open this page? The site stands out in the address, as that is what to judge. */
+function questionNode(question) {
+  const [, before, site, after] = question.address.match(/^((?:[a-z]+:\/\/)?(?:[^/?#\\]*@)?)([^/?#\\]*)(.*)$/is);
+  const choice = (label, allow, cls) => button(label, 'question-' + allow, () => decide(question, allow), cls, { 'aria-describedby': 'question-address' });
+  return h('div', { class: 'question', role: 'group', 'aria-label': QUESTION.slice(0, -1) },
+    h('p', null, QUESTION),
+    h('code', { id: 'question-address', dir: 'ltr' }, before, h('b', null, site), after),
+    h('p', { class: 'site' }, 'Site: ', h('b', { dir: 'ltr' }, question.host || site.replace(/:\d*$/, ''))),
+    h('div', { class: 'actions' },
+      choice('Allow once', 'once', 'btn primary'),
+      choice('Allow this site in this chat', 'chat'),
+      choice('Always allow this site', 'always'),
+      choice("Don't allow", 'no')));
 }
 
 function messageNode(chat, msg, isLast) {
@@ -1039,6 +1094,8 @@ function messageNode(chat, msg, isLast) {
   const label = h('summary', null, 'Thinking'), thoughts = h('div');
   const think = h('details', { class: 'think' }, label, thoughts);
   const body = h('div', { class: 'prose' });
+  const below = h('div');  // the question, under the step it is about. Apart from the text, so a redraw leaves its focus and selection alone
+  let asked = null;
   const draw = () => {
     const { thinking, parts, answer: text } = split(msg), last = parts[parts.length - 1];
     const waits = live && (last === undefined || (typeof last !== 'string' && last.ok !== undefined));
@@ -1047,11 +1104,14 @@ function messageNode(chat, msg, isLast) {
     label.textContent = waits ? 'Thinking…' : 'Thinking';
     body.replaceChildren(...parts.map(p => typeof p === 'string' ? markdown(p) : stepNode(p, live)),
       ...(waits ? [h('div', { class: 'waiting', 'aria-label': 'Writing an answer' })] : []));
+    const question = live && answering?.question || null;
+    if (question !== asked) below.replaceChildren(...(question ? [questionNode(question)] : []));
+    asked = question;
     return text;
   };
   const text = draw();
   if (live) answering.draw = draw;
-  return h('div', { class: 'msg' }, think, body,
+  return h('div', { class: 'msg' }, think, body, below,
     !live && h('div', { class: 'msg-foot' },
       msg.note && h('span', null, msg.note),
       msg.note && isLast && h('button', { type: 'button', class: 'text-btn', onclick: () => retry(chat, msg) }, 'Try again'),
@@ -1582,6 +1642,10 @@ async function loadSoftware() {
   try { S.software = await get('software') || []; } catch (err) { showError(err); }
   render();
 }
+async function loadSites() {
+  try { S.sites = (await get('allowed-sites')).sites || []; } catch (err) { showError(err); }
+  render();
+}
 async function loadGuides() {
   try { S.guides = await get('guides') || []; } catch (err) { showError(err); }
   render();
@@ -1636,6 +1700,16 @@ function programList() {
     }, 'text-btn', { 'aria-label': 'Remove Hermes' }))));
 }
 
+function siteList() {
+  if (!S.sites) return h('p', { class: 'lead' }, 'Loading the list.');
+  if (!S.sites.length) return h('p', { class: 'lead' }, 'None yet. You are asked when the model wants to open an address it was not given.');
+  return h('ul', { class: 'rows' }, S.sites.map(host => h('li', { class: 'program' }, h('span', { dir: 'ltr' }, host),
+    button('Remove', 'rm-site-' + host, async () => {
+      await act('rm-site-' + host, 'allowed-sites/remove', { host });
+      loadSites();
+    }, 'text-btn', { 'aria-label': `Remove ${host}` }))));
+}
+
 function settingsPage() {
   const s = S.state, pc = s.machine || {};
   const custom = s.dataDir !== s.kitDir;
@@ -1651,6 +1725,8 @@ function settingsPage() {
     h('h2', { id: 'context' }, 'Context size'),
     h('p', { class: 'lead' }, 'How much text a model keeps in mind. A fixed size applies to every model the next time it starts; bigger needs more memory.'),
     contextChoices(),
+    h('h2', null, 'Sites the chat may always open'),
+    siteList(),
     h('h2', null, 'Programs'),
     h('p', { class: 'lead' }, 'Pocketmind gets these from their makers. They install by themselves the first time you use them.'),
     programList(),
@@ -1673,7 +1749,7 @@ const PAGES = {
   library: [libraryPage, () => [S.libraries, S.state?.mode, S.state?.library, jobMarks()]],
   downloads: [downloadsPage, () => [S.jobs, S.jobs.map(speed)]],
   activity: [activityPage, statsShape],
-  settings: [settingsPage, () => [S.state?.dataDir, size(S.state?.freeGB), S.state?.machine, S.guides, S.state?.ctxSetting, S.pickedContext, S.software]],
+  settings: [settingsPage, () => [S.state?.dataDir, size(S.state?.freeGB), S.state?.machine, S.guides, S.state?.ctxSetting, S.pickedContext, S.sites, S.software]],
 };
 const jobMarks = () => S.jobs.filter(j => j.state === 'running').map(j => [j.id, j.target, percent(j)]);
 
@@ -1703,6 +1779,7 @@ function route() {
   }
   document.title = name === 'chat' ? 'Pocketmind' : `${name[0].toUpperCase() + name.slice(1)} – Pocketmind`;
   if (name === 'settings' && !S.guides) loadGuides();
+  if (name === 'settings') loadSites();  // a chat may have added one
   if (name === 'settings' && S.software) loadSoftware();  // an agent in its own window may have installed something
   if (guideName() && (S.guide?.name !== guideName() || S.guide.failed)) loadGuide(guideName());
   render();

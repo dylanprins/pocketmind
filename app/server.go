@@ -59,6 +59,16 @@ func api(method string, h func(w http.ResponseWriter, r *http.Request)) http.Han
 			jsonErr(w, 403, "this page only works on this computer")
 			return
 		}
+		// only Pocketmind's own page may call: another page in the browser (even one served from this
+		// computer on another port, such as the library) is turned away, key or no key
+		if o := r.Header.Get("Origin"); o != "" && o != "http://"+r.Host {
+			jsonErr(w, 403, "this request did not come from the Pocketmind page")
+			return
+		}
+		if s := r.Header.Get("Sec-Fetch-Site"); s != "" && s != "same-origin" && s != "none" {
+			jsonErr(w, 403, "this request did not come from the Pocketmind page")
+			return
+		}
 		tok := r.Header.Get("X-PM-Token")
 		if tok == "" {
 			if c, err := r.Cookie("pm_token"); err == nil {
@@ -88,7 +98,6 @@ func stateView() map[string]any {
 			running = m.engine()
 		}
 		model["port"], model["ctx"] = enginePort(), readInt(runf("llama.ctx"), 0)
-		model["chatPage"] = exists(runf("chatpage"))
 		model["vision"] = modelVision()
 	}
 	rec := ""
@@ -100,10 +109,10 @@ func stateView() map[string]any {
 		mode = "offline"
 	}
 	return map[string]any{
-		"version": Version, "machine": mc, "machineLine": mc.line(), "mode": mode,
+		"version": Version, "machine": mc, "mode": mode,
 		"engine":  map[string]any{"pref": enginePref(), "running": running},
 		"model":   model,
-		"library": map[string]any{"state": kiwixState(), "count": readInt(runf("kiwix.count"), 0), "port": portKiwix},
+		"library": map[string]any{"state": kiwixState(), "port": portKiwix},
 		"hermes":  map[string]any{"installed": hermesInstalled(), "running": hermesRunning()},
 		"dataDir": dataDir, "kitDir": kitDir, "ctxSetting": readInt(ai("ctx"), 0), "freeGB": int(gb(freeBytes(dataDir))), "recommended": rec,
 	}
@@ -124,7 +133,7 @@ func modelsView() []map[string]any {
 			if p.Fam != fam {
 				continue
 			}
-			ps = append(ps, map[string]any{"id": p.ID, "engines": p.engineIDs(), "engineTitles": p.Engines, "onDrive": p.have(),
+			ps = append(ps, map[string]any{"id": p.ID, "engines": p.engineIDs(), "onDrive": p.have(),
 				"sizeGB": round1(gb(sumBytes(p.removable()))), "missingGB": round1(gb(sumBytes(p.missing())))})
 		}
 		v := map[string]any{"family": fam, "runsAs": m.Name, "engine": m.engine(), "engineTitle": engineTitle(m.engine()),
@@ -188,44 +197,6 @@ func softwareView() []map[string]any {
 	}
 	out = append(out, map[string]any{"id": "hermes", "title": "Hermes Agent (installed by its own installer)", "installed": hermesInstalled(), "onDrive": false, "sizeMB": 6000})
 	return out
-}
-
-func installSoft(id string, j *Job) error {
-	switch id {
-	case "llama":
-		return installLlama(j)
-	case "kiwix":
-		return installKiwix(j)
-	case "claude":
-		return installClaude(j)
-	case "pi":
-		return installPi(j)
-	case "omlx":
-		return installOMLX(j)
-	case "hermes":
-		return installHermes(j)
-	case "splash":
-		if splashApp() != "" {
-			return nil
-		}
-		a, err := ensureSoft("splash", "", j)
-		if err != nil {
-			return err
-		}
-		return unpack(a, ai("splash", "app"), 0)
-	}
-	return fmt.Errorf("unknown program %q", id)
-}
-
-func softSize(id string) int64 {
-	v := ""
-	if id == "llama" {
-		v = llamaVariant()
-	}
-	if s := softRow(id, v); s != nil && !exists(softPath(s.Path)) {
-		return s.Bytes
-	}
-	return 0
 }
 
 // startJob starts a model in the background, as a job the page can follow.
@@ -310,12 +281,12 @@ func serve(open bool) error {
 			jsonErr(w, 400, "unknown model files")
 			return
 		}
-		n, err := removePack(p)
+		err := removePack(p)
 		if err != nil {
 			jsonErr(w, 400, err.Error())
 			return
 		}
-		jsonOut(w, map[string]any{"ok": true, "freedGB": round1(gb(n))})
+		jsonOut(w, map[string]any{"ok": true})
 	}))
 	mux.HandleFunc("/api/libraries/download", api("POST", func(w http.ResponseWriter, r *http.Request) {
 		l := findLibrary(str(body(r), "id"))
@@ -324,13 +295,7 @@ func serve(open bool) error {
 			return
 		}
 		f := *l
-		j := runJob("library", "Downloading "+libName(f), f.Path, f.Bytes, func(j *Job) error {
-			if err := fetchAll([]FileSrc{f}, libPath, j); err != nil {
-				return err
-			}
-			refreshKiwix()
-			return nil
-		})
+		j := downloadLibrary(f)
 		jsonOut(w, map[string]any{"job": j.ID})
 	}))
 	mux.HandleFunc("/api/libraries/remove", api("POST", func(w http.ResponseWriter, r *http.Request) {
@@ -339,13 +304,11 @@ func serve(open bool) error {
 			jsonErr(w, 400, "that library archive is not on the drive")
 			return
 		}
-		os.Remove(libFile(*l))
-		refreshKiwix()
+		if err := removeLibrary(*l); err != nil {
+			jsonErr(w, 500, "the archive could not be removed: "+err.Error())
+			return
+		}
 		jsonOut(w, map[string]any{"ok": true})
-	}))
-	mux.HandleFunc("/api/library/start", api("POST", func(w http.ResponseWriter, r *http.Request) {
-		j := runJob("start", "Starting the library", "library", 0, func(j *Job) error { return startKiwix(j) })
-		jsonOut(w, map[string]any{"job": j.ID, "url": fmt.Sprintf("http://127.0.0.1:%d", portKiwix)})
 	}))
 	mux.HandleFunc("/api/engine", api("POST", func(w http.ResponseWriter, r *http.Request) {
 		pref := str(body(r), "pref")
@@ -372,11 +335,6 @@ func serve(open bool) error {
 			runJob("start", "Starting the library", "library", 0, func(j *Job) error { return startKiwix(j) })
 		}
 		jsonOut(w, map[string]any{"ok": true})
-	}))
-	mux.HandleFunc("/api/software/install", api("POST", func(w http.ResponseWriter, r *http.Request) {
-		id := str(body(r), "id")
-		j := runJob("software", "Installing "+id, id, softSize(id), func(j *Job) error { return installSoft(id, j) })
-		jsonOut(w, map[string]any{"job": j.ID})
 	}))
 	mux.HandleFunc("/api/hermes/remove", api("POST", func(w http.ResponseWriter, r *http.Request) {
 		if err := removeHermes(); err != nil {
@@ -426,7 +384,7 @@ func serve(open bool) error {
 		if dir == "" {
 			dir = defaultWorkdir()
 		}
-		if err := openTerminal(dir, selfPath(), "agent", agent, dir); err != nil {
+		if err := openTerminal(dir, cliPath(), "agent", agent, dir); err != nil {
 			jsonErr(w, 500, err.Error())
 			return
 		}
@@ -517,6 +475,24 @@ func serve(open bool) error {
 	}))
 	// the page's chat: the program runs the conversation and the tools (chat.go)
 	mux.HandleFunc("/api/chat", api("POST", chatHandler))
+	mux.HandleFunc("/api/chat/approve", api("POST", approveHandler))
+	mux.HandleFunc("/api/allowed-sites", api("GET", func(w http.ResponseWriter, r *http.Request) {
+		sites := alwaysSites()
+		if sites == nil {
+			sites = []string{}
+		}
+		jsonOut(w, map[string]any{"sites": sites})
+	}))
+	mux.HandleFunc("/api/allowed-sites/remove", api("POST", func(w http.ResponseWriter, r *http.Request) {
+		host, keep := bareHost(str(body(r), "host")), []string{}
+		for _, s := range alwaysSites() {
+			if s != host {
+				keep = append(keep, s)
+			}
+		}
+		saveAlwaysSites(keep)
+		jsonOut(w, map[string]any{"ok": true})
+	}))
 	anyMethod := func(h http.HandlerFunc) http.HandlerFunc { // same checks as api(), any method
 		return func(w http.ResponseWriter, r *http.Request) { api(r.Method, h)(w, r) }
 	}
@@ -592,10 +568,11 @@ func serve(open bool) error {
 	}
 	url := fmt.Sprintf("http://127.0.0.1:%d/?k=%s", port, uiToken)
 	writeFile(runf("ui.url"), url)
+	os.Chmod(runf("ui.url"), 0o600) // it holds the key of this session
 	fmt.Printf("\n  Pocketmind is open in your browser: http://127.0.0.1:%d\n  (if no window appeared, open this link: %s)\n  Keep this window open while you use it. Close it, or press Ctrl+C, to quit.\n\n", port, url)
+	startHistory() // samples for the graphs (stats.go)
 	if open {
 		openBrowser(url)
-		startHistory() // samples for the graphs (stats.go)
 		startTray(url) // an icon in the system tray (Windows, Linux); on the Mac the app itself is the menu bar icon
 	}
 	return http.Serve(ln, mux)
@@ -605,6 +582,8 @@ func serve(open bool) error {
 func quitProgram(stop bool) {
 	if stop {
 		stopAll()
+	} else {
+		hermesGive()
 	}
 	if strings.HasSuffix(readTrim(runf("ui.url")), uiToken) { // only our own note, not that of a newer start
 		os.Remove(runf("ui.url"))
@@ -618,6 +597,9 @@ func setLocation(p string) error {
 		os.Remove(ai("data-dir"))
 		dataDir = kitDir
 		return nil
+	}
+	if a, err := filepath.Abs(p); err == nil { // "data" typed in a terminal means the folder there, also next time
+		p = a
 	}
 	if !isDir(p) {
 		return fmt.Errorf("that folder does not exist: %s", p)

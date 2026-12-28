@@ -2,14 +2,14 @@
 # Every address was checked with an HTTP HEAD request (final status 200, Content-Length equal to bytes)
 # and every sha256 was computed from the copy on the kit drive. See software-notes.md.
 # Lines starting with # are comments. Data lines have 9 fields separated by |
-#   id      program: llama, llama-cudart, kiwix, claude, pi, splash, omlx-python, omlx, git-windows, libgomp
+#   id      program: llama, llama-cudart, kiwix, claude, pi, fd, ripgrep, splash, omlx-python, omlx, git-windows, libgomp
 #   os      mac, linux or windows
 #   variant for llama and llama-cudart: cpu, vulkan or cuda (mac: -); otherwise -
 #   path    where the downloaded file is stored, relative to software/
 #   address official download address that returns exactly this file
 #   bytes   file size in bytes
 #   sha256  SHA-256 of the downloaded file
-#   unpack  tar.gz, zip, file (use as is) or deb
+#   unpack  tar.gz, zip, file (use as is) or deb (for people: the program goes by the file name)
 #   note    short remark
 # id|os|variant|path under software/|address|bytes|sha256|unpack|note
 llama|mac|-|llama/llama-b13368-bin-macos-arm64.tar.gz|https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-macos-arm64.tar.gz|17629551|615d610946ca893197d29d6fe4fced29db4a65aafc06c6883617902cdf8b066c|tar.gz|llama.cpp b13368 macOS arm64

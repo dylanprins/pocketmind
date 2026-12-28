@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -40,7 +41,7 @@ func httpOK(port int, path string) bool {
 func enginePort() int { return readInt(runf("llama.port"), portLlama) }
 
 func runningModel() *Model {
-	if !pidAlive(readInt(runf("llama.pid"), 0)) {
+	if ourPid("llama") == 0 {
 		return nil
 	}
 	return findModel(readTrim(runf("llama.model")))
@@ -56,7 +57,7 @@ func apiModel() string {
 
 // modelState: off | loading | ready
 func modelState() string {
-	if !pidAlive(readInt(runf("llama.pid"), 0)) {
+	if ourPid("llama") == 0 {
 		return "off"
 	}
 	if exists(runf("engine")) { // Splash and oMLX: ready is recorded once they answered
@@ -75,16 +76,79 @@ func modelState() string {
 	return "loading"
 }
 
+// notePid writes down a process Pocketmind started: its number and when it started. The number
+// alone is not enough: after a restart of the computer, or simply later, another program can have it,
+// and that program must never be taken for ours (or stopped).
+func notePid(name string, pid int) {
+	writeFile(runf(name+".pid"), strconv.Itoa(pid))
+	writeFile(runf(name+".stamp"), procStamp(pid))
+}
+
+// sameProc: is the process with this number still the one that started at stamp?
+func sameProc(pid int, stamp string) bool {
+	return pidAlive(pid) && procStamp(pid) == stamp
+}
+
+// ourPidNow gives the number of the process written down under name when it is still that same
+// process, else 0. This is the full check; everything that stops a process uses it.
+func ourPidNow(name string) int {
+	pid := readInt(runf(name+".pid"), 0)
+	if !sameProc(pid, readTrim(runf(name+".stamp"))) {
+		return 0
+	}
+	return pid
+}
+
+var (
+	seenMu sync.Mutex
+	seen   = map[string]struct { // the last positive verdict of ourPidNow, per name
+		pid int
+		at  time.Time
+	}{}
+)
+
+// ourPid is ourPidNow for showing things: the page asks several times a second, and on a Mac the
+// full check starts a program each time. A positive answer is reused for two seconds, as long as
+// the same number is written down and that process is alive.
+func ourPid(name string) int {
+	pid := readInt(runf(name+".pid"), 0)
+	seenMu.Lock()
+	last := seen[name]
+	seenMu.Unlock()
+	if pid != 0 && pid == last.pid && time.Since(last.at) < 2*time.Second && pidAlive(pid) {
+		return pid
+	}
+	pid = ourPidNow(name)
+	seenMu.Lock()
+	seen[name] = struct {
+		pid int
+		at  time.Time
+	}{pid, time.Now()}
+	seenMu.Unlock()
+	return pid
+}
+
 func clearRunFiles() {
-	for _, n := range []string{"llama.pid", "llama.model", "llama.ctx", "llama.port", "engine", "engine.kind", "omlx.ready", "chatpage"} {
+	for _, n := range []string{"llama.pid", "llama.stamp", "llama.model", "llama.ctx", "llama.port", "engine", "engine.kind", "omlx.ready"} {
 		os.Remove(runf(n))
 	}
 }
 
+// engineMu: one start or stop of an engine at a time (two at once would leave an engine running
+// that the run files no longer name).
+var engineMu sync.Mutex
+
 func stopEngine() {
-	pid := readInt(runf("llama.pid"), 0)
+	engineMu.Lock()
+	defer engineMu.Unlock()
+	stopEngineNow()
+}
+
+// stopEngineNow is stopEngine for callers that hold engineMu.
+func stopEngineNow() {
+	pid := ourPidNow("llama")
 	port := enginePort()
-	if pidAlive(pid) {
+	if pid != 0 {
 		killTree(pid)
 	}
 	for i := 0; i < 40 && portOpen(port); i++ {
@@ -94,15 +158,6 @@ func stopEngine() {
 }
 
 func logPath() string { return ai("logs", "llama-server.log") }
-
-func tailLog(n int) string {
-	b, _ := os.ReadFile(logPath())
-	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
-	}
-	return strings.Join(lines, "\n")
-}
 
 // startModel starts a model (a family name or a row name) and returns once the engine process
 // is started; waitReady waits until it answers.
@@ -125,19 +180,24 @@ func startModel(name string, j *Job) (*Model, error) {
 			return nil, err
 		}
 	}
-	var err error
-	switch m.engine() {
-	case "splash":
-		err = startSplash(m, j)
-	case "omlx":
-		err = startOMLX(m, j)
-	default:
-		err = startLlama(m, j)
-	}
-	if err != nil {
+	if err := startEngine(m, j); err != nil {
 		return nil, err
 	}
 	return m, nil
+}
+
+// startEngine starts the engine that runs m. It is the only way in to the three starters below,
+// which stop the engine that runs now and write the run files: one at a time.
+func startEngine(m *Model, j *Job) error {
+	engineMu.Lock()
+	defer engineMu.Unlock()
+	switch m.engine() {
+	case "splash":
+		return startSplash(m, j)
+	case "omlx":
+		return startOMLX(m, j)
+	}
+	return startLlama(m, j)
 }
 
 func startLlama(m *Model, j *Job) error {
@@ -145,7 +205,7 @@ func startLlama(m *Model, j *Job) error {
 		return err
 	}
 	needLibgomp(j)
-	stopEngine()
+	stopEngineNow()
 	if portOpen(portLlama) {
 		return fmt.Errorf("port %d is in use by another program (maybe an AI server started outside Pocketmind); close it and try again", portLlama)
 	}
@@ -160,10 +220,6 @@ func startLlama(m *Model, j *Job) error {
 	switch {
 	case m.MTP == "builtin": // the speed-up is inside the model file itself
 		args = append(args, "--spec-type", "draft-mtp", "--spec-draft-n-max", "2")
-	case strings.HasPrefix(m.MTP, "dflash:"):
-		if p := modelPath(m.MTP[7:]); exists(p) {
-			args = append(args, "--spec-type", "draft-dflash", "--spec-draft-model", p)
-		}
 	case m.MTP != "-" && !strings.HasPrefix(m.MTP, "splash:"):
 		if p := modelPath(m.MTP); exists(p) {
 			args = append(args, "--spec-type", "draft-mtp", "--spec-draft-model", p)
@@ -187,11 +243,10 @@ func startLlama(m *Model, j *Job) error {
 	if err != nil {
 		return err
 	}
-	writeFile(runf("llama.pid"), strconv.Itoa(pid))
+	notePid("llama", pid)
 	writeFile(runf("llama.model"), m.Name)
 	writeFile(runf("llama.ctx"), strconv.Itoa(ctx))
 	writeFile(runf("llama.port"), strconv.Itoa(portLlama))
-	writeFile(runf("chatpage"), "")
 	return nil
 }
 
@@ -223,7 +278,7 @@ func startSplash(m *Model, j *Job) error {
 		if j != nil {
 			j.say("unpacking Splash")
 		}
-		if err := unpack(a, ai("splash", "app"), 0); err != nil {
+		if err := unpackWhole(a, ai("splash", "app"), 0); err != nil {
 			return err
 		}
 		unquarantine(ai("splash"))
@@ -232,7 +287,7 @@ func startSplash(m *Model, j *Job) error {
 	if app == "" {
 		return fmt.Errorf("Splash did not unpack as expected")
 	}
-	stopEngine()
+	stopEngineNow()
 	if portOpen(portSplash) {
 		return fmt.Errorf("port %d is in use by another program; close it and try again", portSplash)
 	}
@@ -253,13 +308,12 @@ func startSplash(m *Model, j *Job) error {
 	if err != nil {
 		return err
 	}
-	writeFile(runf("llama.pid"), strconv.Itoa(pid))
+	notePid("llama", pid)
 	writeFile(runf("llama.model"), m.Name)
 	writeFile(runf("llama.ctx"), strconv.Itoa(ctx))
 	writeFile(runf("llama.port"), strconv.Itoa(portSplash))
 	writeFile(runf("engine"), id)
 	writeFile(runf("engine.kind"), "splash")
-	writeFile(runf("chatpage"), "")
 	os.Remove(runf("omlx.ready"))
 	return nil
 }
@@ -324,7 +378,7 @@ func startOMLX(m *Model, j *Job) error {
 	if err := installOMLX(j); err != nil {
 		return err
 	}
-	stopEngine()
+	stopEngineNow()
 	if portOpen(portOMLX) {
 		return fmt.Errorf("port %d is in use by another program; close it and try again", portOMLX)
 	}
@@ -352,14 +406,13 @@ func startOMLX(m *Model, j *Job) error {
 	if err != nil {
 		return err
 	}
-	writeFile(runf("llama.pid"), strconv.Itoa(pid))
+	notePid("llama", pid)
 	writeFile(runf("llama.model"), m.Name)
 	writeFile(runf("llama.ctx"), "65536")
 	writeFile(runf("llama.port"), strconv.Itoa(portOMLX))
 	writeFile(runf("engine"), id)
 	writeFile(runf("engine.kind"), "omlx")
 	os.Remove(runf("omlx.ready"))
-	os.Remove(runf("chatpage"))
 	// oMLX loads the model on its first request: send one, and mark it ready when it answered
 	go func() {
 		for i := 0; i < 180 && !httpOK(portOMLX, "/health"); i++ {
@@ -387,7 +440,7 @@ func waitReady(j *Job, max time.Duration) error {
 			go measureSpeed()
 			return nil
 		case "off":
-			log := lastLines(tailLog(12), 6)
+			log := lastLines(readTrim(logPath()), 6)
 			clearRunFiles()
 			return fmt.Errorf("the model stopped while loading. Usually this means not enough memory: close other apps or pick a smaller model.\n%s", log)
 		}

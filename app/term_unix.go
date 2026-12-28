@@ -36,7 +36,7 @@ do script %q
 end tell`, line)
 		return exec.Command("osascript", "-e", script).Run()
 	}
-	for _, t := range [][]string{{"x-terminal-emulator", "-e"}, {"gnome-terminal", "--"}, {"konsole", "-e"}, {"xfce4-terminal", "-e"}, {"xterm", "-e"}} {
+	for _, t := range [][]string{{"x-terminal-emulator", "-e"}, {"gnome-terminal", "--"}, {"konsole", "-e"}, {"xfce4-terminal", "-x"}, {"xterm", "-e"}} {
 		if _, err := exec.LookPath(t[0]); err == nil {
 			a := append(t[1:], "sh", "-c", line)
 			return exec.Command(t[0], a...).Start()
@@ -66,8 +66,6 @@ func pickFolder(prompt string) string {
 	}
 	return ""
 }
-
-func shellScriptExt() string { return "" }
 
 // writeWebWrapper puts a `web` command on the agents' PATH that calls this program's web tool.
 func writeWebWrapper(self string) {

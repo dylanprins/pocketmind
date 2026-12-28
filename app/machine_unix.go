@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -62,7 +63,7 @@ func freeBytes(dir string) int64 {
 		if err := syscall.Statfs(d, &st); err == nil {
 			return int64(st.Bavail) * int64(st.Bsize)
 		}
-		p := parentDir(d)
+		p := filepath.Dir(d)
 		if p == d {
 			return 0
 		}

@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -32,6 +34,8 @@ func readKey() string {
 		return "esc"
 	}
 	switch b {
+	case 0x03: // Ctrl+C arrives as a key here
+		return "q"
 	case '\r', '\n':
 		return "enter"
 	case 0x1b:
@@ -183,7 +187,7 @@ func menu(title string, items []mItem, pos *int) string {
 			return ""
 		default:
 			if len(k) == 1 && k[0] >= '1' && k[0] <= '9' && int(k[0]-'0') <= len(items) {
-				*pos = int(k[0]-'1')
+				*pos = int(k[0] - '1')
 				return items[*pos].id
 			}
 		}
@@ -315,7 +319,7 @@ func tuiDrive() {
 			}
 			fmt.Printf("  Removing %s frees %s. It can be downloaded again.\n", p.label(), gbText(sumBytes(p.removable())))
 			if askYes("Delete these files?") {
-				_, err := removePack(p)
+				err := removePack(p)
 				report(err)
 			}
 		})
@@ -345,14 +349,14 @@ func tuiLibraries() {
 		outside(false, func() {
 			if libFile(l) == "" {
 				if askYes(fmt.Sprintf("Download %s (%s)?", libName(l), gbText(l.Bytes))) {
-					report(follow(runJob("library", libName(l), l.Path, l.Bytes, func(j *Job) error { return fetchAll([]FileSrc{l}, libPath, j) })))
-					refreshKiwix()
+					report(follow(downloadLibrary(l)))
 				}
 				return
 			}
 			if askYes(fmt.Sprintf("Remove %s (frees %s)?", libName(l), gbText(l.Bytes))) {
-				os.Remove(libFile(l))
-				refreshKiwix()
+				if err := removeLibrary(l); err != nil {
+					report(err)
+				}
 			}
 		})
 	}
@@ -362,6 +366,9 @@ func cmdMenu() int {
 	tuiIn = bufio.NewReader(os.Stdin)
 	tuiEnter()
 	defer tuiLeave()
+	stop := make(chan os.Signal, 1) // closed from outside (kill, a closing window): give the terminal back first
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	go func() { <-stop; tuiLeave(); os.Exit(130) }()
 	pos := 0
 	for {
 		st := modelState()

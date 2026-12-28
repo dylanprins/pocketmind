@@ -60,3 +60,5 @@ func stdinReady() bool {
 	c.Stdin = os.Stdin
 	return false && c.Run() == nil // arrow keys arrive in one piece; treat a lone Esc as Esc
 }
+
+func ttyColours() {}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/url"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -23,8 +24,25 @@ import (
 // odp), RTF, EPUB, Apple Pages/Numbers/Keynote (through the preview they carry), web pages and
 // every kind of plain text. Written here so that nothing third-party is needed.
 
+// Limits of the readers. A small crafted file must not be able to fill the memory.
+const (
+	maxDocText   = 20 << 20  // text taken from one spreadsheet or book
+	maxPDFStream = 200 << 20 // one unpacked PDF stream, and the streams of one page together
+	maxUnpacked  = 300 << 20 // everything unpacked from one zip document
+	maxSheetRows = 20000     // rows shown of one sheet
+)
+
 // fileText returns the text of a document, and its page (or slide, or sheet) count when known.
-func fileText(name string, b []byte) (string, int, error) {
+func fileText(name string, b []byte) (text string, pages int, err error) {
+	defer func() { // a damaged file must cost one error message, never the whole program
+		if recover() != nil {
+			text, pages, err = "", 0, fmt.Errorf("%s is damaged and could not be read", name)
+		}
+	}()
+	return readFileText(name, b)
+}
+
+func readFileText(name string, b []byte) (string, int, error) {
 	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
 	switch {
 	case bytes.HasPrefix(b, []byte("%PDF-")):
@@ -112,15 +130,26 @@ func clean(s string) string {
 
 // ---- documents that are a zip of XML files ----
 
-func zipRead(zr *zip.Reader, name string) []byte {
+// zdoc is an opened zip document with a budget: a small file may not unpack into more than this
+// in total (a "zip bomb" would otherwise fill the memory).
+type zdoc struct {
+	*zip.Reader
+	left int64
+}
+
+func zipRead(zr *zdoc, name string) []byte {
 	for _, f := range zr.File {
 		if f.Name == name {
+			if zr.left <= 0 {
+				return nil
+			}
 			r, err := f.Open()
 			if err != nil {
 				return nil
 			}
 			defer r.Close()
-			b, _ := io.ReadAll(io.LimitReader(r, 200<<20))
+			b, _ := io.ReadAll(io.LimitReader(r, zr.left))
+			zr.left -= int64(len(b))
 			return b
 		}
 	}
@@ -130,7 +159,7 @@ func zipRead(zr *zip.Reader, name string) []byte {
 var fileNumRe = regexp.MustCompile(`(\d+)\.xml$`)
 
 // zipNumbered lists the files "<prefix>N.xml" in the order of N.
-func zipNumbered(zr *zip.Reader, prefix string) []string {
+func zipNumbered(zr *zdoc, prefix string) []string {
 	var names []string
 	for _, f := range zr.File {
 		if strings.HasPrefix(f.Name, prefix) && !strings.Contains(f.Name[len(prefix):], "/") && fileNumRe.MatchString(f.Name) {
@@ -143,10 +172,11 @@ func zipNumbered(zr *zip.Reader, prefix string) []string {
 }
 
 func zipDocText(name string, b []byte) (string, int, error) {
-	zr, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+	zr0, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
 	if err != nil {
 		return "", 0, fmt.Errorf("%s could not be opened: the file is damaged", name)
 	}
+	zr := &zdoc{zr0, maxUnpacked}
 	has := func(n string) bool {
 		for _, f := range zr.File {
 			if f.Name == n {
@@ -308,7 +338,7 @@ func colIndex(ref string) int {
 	return n - 1
 }
 
-func xlsxText(zr *zip.Reader) (string, int, error) {
+func xlsxText(zr *zdoc) (string, int, error) {
 	// the texts of the workbook, which cells point into
 	var shared []string
 	if b := zipRead(zr, "xl/sharedStrings.xml"); b != nil {
@@ -414,12 +444,14 @@ func xlsxText(zr *zip.Reader) (string, int, error) {
 						for len(line) < col && len(line) < 200 {
 							line = append(line, "")
 						}
-						line = append(line, strings.ReplaceAll(val, "\n", " "))
+						if sb.Len()+len(val)*len(line) < maxDocText { // one text may be pointed at by every cell of a row
+							line = append(line, strings.ReplaceAll(val, "\n", " "))
+						}
 					}
 					last = col
 				case "row":
 					if len(line) > 0 {
-						if rows++; rows <= 20000 {
+						if rows++; rows <= maxSheetRows && sb.Len() < maxDocText { // texts can repeat: keep the result bounded
 							sb.WriteString(strings.Join(line, " | ") + "\n")
 						}
 					}
@@ -430,12 +462,15 @@ func xlsxText(zr *zip.Reader) (string, int, error) {
 				}
 			}
 		}
+		if rows > maxSheetRows {
+			fmt.Fprintf(&sb, "[Only the first %d of %d rows are shown.]\n", maxSheetRows, rows)
+		}
 		sb.WriteString("\n")
 	}
 	return clean(sb.String()), len(sheets), nil
 }
 
-func epubText(zr *zip.Reader) (string, int, error) {
+func epubText(zr *zdoc) (string, int, error) {
 	// the book's list of chapters, in reading order
 	var opf string
 	d := xml.NewDecoder(bytes.NewReader(zipRead(zr, "META-INF/container.xml")))
@@ -477,7 +512,7 @@ func epubText(zr *zip.Reader) (string, int, error) {
 	var files []string
 	for _, id := range order {
 		if h := items[id]; h != "" {
-			if u, err := urlUnescape(h); err == nil {
+			if u, err := url.PathUnescape(h); err == nil {
 				h = u
 			}
 			files = append(files, path.Join(path.Dir(opf), h))
@@ -491,7 +526,12 @@ func epubText(zr *zip.Reader) (string, int, error) {
 		}
 	}
 	var sb strings.Builder
+	seen := map[string]bool{}
 	for _, f := range files {
+		if seen[f] || sb.Len() > maxDocText { // each chapter once, and no more text than anyone can use
+			continue
+		}
+		seen[f] = true
 		if t := pageText(string(zipRead(zr, f))); t != "" {
 			sb.WriteString(t + "\n\n")
 		}
@@ -500,21 +540,6 @@ func epubText(zr *zip.Reader) (string, int, error) {
 		return "", 0, fmt.Errorf("this book has no text that can be read (it may be protected)")
 	}
 	return clean(sb.String()), 0, nil
-}
-
-func urlUnescape(s string) (string, error) {
-	var out []byte
-	for i := 0; i < len(s); i++ {
-		if s[i] == '%' && i+2 < len(s) {
-			if v, err := strconv.ParseUint(s[i+1:i+3], 16, 8); err == nil {
-				out = append(out, byte(v))
-				i += 2
-				continue
-			}
-		}
-		out = append(out, s[i])
-	}
-	return string(out), nil
 }
 
 // ---- RTF ----
@@ -635,7 +660,7 @@ func rtfText(b []byte) string {
 				emit(string(rune(num)))
 				pending = cur().uc
 			case word == "bin" && hasNum && num > 0:
-				i += num
+				i += min(num, len(b)-i)
 			}
 		default:
 			emit(string(rune(c)))
@@ -681,7 +706,8 @@ func (o *oleFile) sector(n uint32) []byte {
 
 func (o *oleFile) chain(start uint32, size int64) []byte {
 	var out []byte
-	for n, steps := start, 0; n < 0xFFFFFFFA && steps < 1<<22; steps++ {
+	most := len(o.b)/o.sec + 1 // a chain cannot hold more sectors than the file has; more means it loops
+	for n, steps := start, 0; n < 0xFFFFFFFA && steps < most; steps++ {
 		s := o.sector(n)
 		if s == nil {
 			break
@@ -705,10 +731,11 @@ func openOLE(b []byte) *oleFile {
 	if len(b) < 512 {
 		return nil
 	}
-	o := &oleFile{b: b, sec: 1 << uint(le16(b, 0x1E)), min: 1 << uint(le16(b, 0x20)), cutoff: le32(b, 0x38), dir: map[string][2]uint32{}}
-	if o.sec != 512 && o.sec != 4096 {
+	o := &oleFile{b: b, sec: 1 << uint(le16(b, 0x1E)&31), min: 1 << uint(le16(b, 0x20)&31), cutoff: le32(b, 0x38), dir: map[string][2]uint32{}}
+	if (o.sec != 512 && o.sec != 4096) || o.min != 64 {
 		return nil
 	}
+	most := len(b)/o.sec + 1 // no table or chain can name more sectors than the file has
 	// the table of sectors: 109 places in the header, more in a chain
 	var fatSecs []uint32
 	for i := 0; i < 109; i++ {
@@ -716,7 +743,7 @@ func openOLE(b []byte) *oleFile {
 			fatSecs = append(fatSecs, s)
 		}
 	}
-	for n, steps := le32(b, 0x44), 0; n < 0xFFFFFFFA && steps < 100000; steps++ {
+	for n, steps := le32(b, 0x44), 0; n < 0xFFFFFFFA && steps < most && len(fatSecs) <= most; steps++ {
 		s := o.sector(n)
 		if len(s) < o.sec {
 			break
@@ -728,7 +755,10 @@ func openOLE(b []byte) *oleFile {
 		}
 		n = le32(s, o.sec-4)
 	}
-	for _, fs := range fatSecs {
+	for i, fs := range fatSecs {
+		if i > most {
+			break
+		}
 		s := o.sector(fs)
 		for i := 0; i+4 <= len(s); i += 4 {
 			o.fat = append(o.fat, le32(s, i))
@@ -748,7 +778,9 @@ func openOLE(b []byte) *oleFile {
 		name := utf16le(e[:nl-2])
 		switch e[0x42] {
 		case 5:
-			o.mini = o.chain(le32(e, 0x74), int64(le32(e, 0x78)))
+			if o.mini == nil { // there is one root; a file naming many would have each one read
+				o.mini = o.chain(le32(e, 0x74), int64(le32(e, 0x78)))
+			}
 		case 2:
 			o.dir[name] = [2]uint32{le32(e, 0x74), le32(e, 0x78)}
 		}
@@ -765,7 +797,7 @@ func (o *oleFile) stream(name string) []byte {
 		return o.chain(e[0], int64(e[1]))
 	}
 	var out []byte
-	for n, steps := e[0], 0; n < 0xFFFFFFFA && steps < 1<<20 && len(out) < int(e[1]); steps++ {
+	for n, steps := e[0], 0; n < 0xFFFFFFFA && steps < len(o.mini)/o.min+1 && len(out) < int(e[1]); steps++ {
 		off := int(n) * o.min
 		if off+o.min > len(o.mini) {
 			break
@@ -854,6 +886,9 @@ func docText(o *oleFile) string {
 		}
 		if ccp > 0 && total+count > ccp {
 			count = ccp - total
+		}
+		if sb.Len() > 50<<20 { // pieces may overlap in a crafted file: enough is enough
+			break
 		}
 		total += count
 		if pos&0x40000000 != 0 {
@@ -1057,7 +1092,9 @@ func xlsText(s []byte) (string, int) {
 				}
 				line = append(line, strings.ReplaceAll(cells[j].text, "\n", " "))
 			}
-			sb.WriteString(strings.Join(line, " | ") + "\n")
+			if sb.Len() < maxDocText { // texts can repeat: keep the result bounded
+				sb.WriteString(strings.Join(line, " | ") + "\n")
+			}
 			i = j
 		}
 		sb.WriteString("\n")

@@ -396,7 +396,7 @@ static int renderSample(NSArray<NSString *> *args) {
 - (void)check {
     if ([self pageAnswers]) { self.seenAlive = YES; self.misses = 0; return; }
     self.misses++;
-    if ((self.seenAlive && self.misses >= 2) || (!self.seenAlive && -[self.started timeIntervalSinceNow] > 30)) [NSApp terminate:nil];
+    if ((self.seenAlive && self.misses >= 2) || (!self.seenAlive && -[self.started timeIntervalSinceNow] > 600)) [NSApp terminate:nil];
 }
 - (BOOL)pageAnswers {
     NSString *s = [NSString stringWithContentsOfFile:[[self home] stringByAppendingPathComponent:@"run/ui.url"] encoding:NSUTF8StringEncoding error:nil];

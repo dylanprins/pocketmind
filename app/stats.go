@@ -45,23 +45,12 @@ func busy(delta int) {
 	lastUse.Unlock()
 }
 
-// quiet runs a small system command and returns what it printed ("" when it is not there).
-func quiet(name string, args ...string) string {
-	c := exec.Command(name, args...)
-	hideWindow(c)
-	b, err := c.Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(b))
-}
-
 // nvidiaLoad: load and memory of the first NVIDIA card (ok false when there is none).
 func nvidiaLoad() (percent int, usedGB, totalGB float64, ok bool) {
 	if _, err := exec.LookPath("nvidia-smi"); err != nil {
 		return
 	}
-	line := strings.Split(quiet("nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"), "\n")[0]
+	line := strings.Split(out("nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"), "\n")[0]
 	f := strings.Split(line, ",")
 	if len(f) != 3 {
 		return
@@ -164,7 +153,7 @@ func statsView() map[string]any {
 		model["ctx"] = ctxSize
 		if m := findModel(readTrim(runf("llama.model"))); m != nil {
 			model["name"], model["title"], model["engine"], model["engineTitle"] = m.Name, m.Title, m.engine(), engineTitle(m.engine())
-			mem := float64(procMiB(readInt(runf("llama.pid"), 0))) / 1024
+			mem := float64(procMiB(ourPid("llama"))) / 1024
 			if m.engine() == "splash" {
 				if g := splashMemoryGB(enginePort()); g > 0 {
 					mem = g

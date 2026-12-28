@@ -280,10 +280,21 @@ func (p *Pack) engineIDs() []string {
 
 func (p *Pack) label() string { return p.Fam + " (for " + strings.Join(p.Engines, ", ") + ")" }
 
-func removePack(p *Pack) (int64, error) {
+func removePack(p *Pack) error {
 	files := p.removable()
-	if len(files) == 0 {
-		return 0, fmt.Errorf("nothing of %s is on the drive", p.label())
+	leftover := false
+	for _, m := range p.Rows { // what a cancelled download left behind
+		for _, f := range m.missing() {
+			if exists(modelPath(f.Path) + ".lock") { // being downloaded right now
+				continue
+			}
+			if os.Remove(modelPath(f.Path)+".part") == nil {
+				leftover = true
+			}
+		}
+	}
+	if len(files) == 0 && !leftover {
+		return fmt.Errorf("nothing of %s is on the drive", p.label())
 	}
 	run := runningModel()
 	for _, m := range p.Rows {
@@ -291,13 +302,10 @@ func removePack(p *Pack) (int64, error) {
 			stopEngine()
 		}
 	}
-	var n int64
 	for _, f := range files {
-		if err := os.Remove(modelPath(f.Path)); err == nil {
-			n += f.Bytes
-		}
+		os.Remove(modelPath(f.Path))
 	}
-	return n, nil
+	return nil
 }
 
 func speedHere(name string) string { return readTrim(ai("speed", name)) }

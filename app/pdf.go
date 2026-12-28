@@ -31,8 +31,9 @@ type pdfDoc struct {
 // ---- a small parser for PDF values ----
 
 type pdfParser struct {
-	b []byte
-	i int
+	b     []byte
+	i     int
+	depth int // how deep in nested lists and dictionaries; a damaged or hostile file may nest without end
 }
 
 func isPDFSpace(c byte) bool {
@@ -67,6 +68,10 @@ func (p *pdfParser) token() string {
 type pdfOp string
 
 func (p *pdfParser) value() any {
+	if p.depth++; p.depth > 100 {
+		p.i = len(p.b)
+	}
+	defer func() { p.depth-- }()
 	p.skip()
 	if p.i >= len(p.b) {
 		return nil
@@ -78,7 +83,7 @@ func (p *pdfParser) value() any {
 		n := p.token()
 		// #xx escapes in names
 		if strings.Contains(n, "#") {
-			n = regexp.MustCompile(`#[0-9A-Fa-f]{2}`).ReplaceAllStringFunc(n, func(h string) string {
+			n = nameHexRe.ReplaceAllStringFunc(n, func(h string) string {
 				v, _ := strconv.ParseUint(h[1:], 16, 8)
 				return string(rune(v))
 			})
@@ -114,7 +119,7 @@ func (p *pdfParser) value() any {
 		for p.i < len(p.b) && p.b[p.i] != '>' {
 			p.i++
 		}
-		h := regexp.MustCompile(`[^0-9A-Fa-f]`).ReplaceAllString(string(p.b[s:p.i]), "")
+		h := notHexRe.ReplaceAllString(string(p.b[s:min(p.i, len(p.b))]), "")
 		p.i++
 		if len(h)%2 == 1 {
 			h += "0"
@@ -238,6 +243,11 @@ func (p *pdfParser) literal() []byte {
 
 // ---- reading the file ----
 
+var (
+	nameHexRe = regexp.MustCompile(`#[0-9A-Fa-f]{2}`)
+	notHexRe  = regexp.MustCompile(`[^0-9A-Fa-f]`)
+)
+
 var pdfObjRe = regexp.MustCompile(`(?m)(\d+)\s+(\d+)\s+obj\b`)
 
 func parsePDF(b []byte) (*pdfDoc, error) {
@@ -250,6 +260,7 @@ func parsePDF(b []byte) (*pdfDoc, error) {
 		p := &pdfParser{b: b, i: m[1]}
 		o := &pdfObj{val: p.value()}
 		p.skip()
+		p.i = min(p.i, len(b)) // a file cut off inside a value leaves the position past the end
 		if bytes.HasPrefix(b[p.i:], []byte("stream")) {
 			s := p.i + 6
 			if s < len(b) && b[s] == '\r' {
@@ -290,7 +301,7 @@ func parsePDF(b []byte) (*pdfDoc, error) {
 		data := d.decode(o)
 		n, _ := dict["N"].(float64)
 		first, _ := dict["First"].(float64)
-		if data == nil || int(first) > len(data) {
+		if data == nil || first < 0 || int(first) > len(data) {
 			continue
 		}
 		hp := &pdfParser{b: data[:int(first)]}
@@ -305,7 +316,7 @@ func parsePDF(b []byte) (*pdfDoc, error) {
 			ents = append(ents, ent{int(a), int(c)})
 		}
 		for _, e := range ents {
-			if int(first)+e.off >= len(data) {
+			if e.off < 0 || int(first)+e.off >= len(data) {
 				continue
 			}
 			if _, exists := d.objs[e.num]; exists && d.objs[e.num].stream != nil {
@@ -368,7 +379,7 @@ func (d *pdfDoc) decode(o *pdfObj) []byte {
 			if err != nil {
 				return nil
 			}
-			out, _ := io.ReadAll(io.LimitReader(zr, 200<<20)) // a cut-off stream still gives what was read
+			out, _ := io.ReadAll(io.LimitReader(zr, maxPDFStream)) // a cut-off stream still gives what was read
 			zr.Close()
 			data = out
 		default:
@@ -445,7 +456,7 @@ var (
 )
 
 func hexBytes(h string) []byte {
-	h = regexp.MustCompile(`\s`).ReplaceAllString(h, "")
+	h = strings.Join(strings.Fields(h), "")
 	if len(h)%2 == 1 {
 		h += "0"
 	}
@@ -595,17 +606,20 @@ func (d *pdfDoc) pageText(page pdfDict) string {
 		return f
 	}
 	var content []byte
-	switch c := page["Contents"].(type) {
-	case pdfRef:
-		if arr, ok := d.get(c).([]any); ok {
-			for _, e := range arr {
-				content = append(append(content, d.streamOf(e)...), '\n')
-			}
-		} else {
-			content = d.streamOf(c)
+	c := page["Contents"]
+	if r, ok := c.(pdfRef); ok { // the list of streams may itself be a reference
+		if arr, ok := d.get(r).([]any); ok {
+			c = arr
 		}
+	}
+	switch c := c.(type) {
+	case pdfRef:
+		content = d.streamOf(c)
 	case []any:
 		for _, e := range c {
+			if len(content) > maxPDFStream { // a list may name the same stream again and again
+				break
+			}
 			content = append(append(content, d.streamOf(e)...), '\n')
 		}
 	}
@@ -715,6 +729,9 @@ func pdfText(b []byte) (string, int, error) {
 	pages := d.pages()
 	var all strings.Builder
 	for i, pg := range pages {
+		if all.Len() > maxDocText { // many pages may name the same large stream
+			break
+		}
 		t := strings.TrimSpace(pdfBlank.ReplaceAllString(pdfSpaces.ReplaceAllString(d.pageText(pg), " "), "\n\n"))
 		if t != "" {
 			if len(pages) > 1 {

@@ -28,11 +28,11 @@ var (
 )
 
 var (
-	projRe   = regexp.MustCompile(`projected to use (\d+) MiB of device memory vs\. (\d+)`)
-	leaveRe  = regexp.MustCompile(`will leave \d+ >= (\d+) MiB`)
-	tableRe  = regexp.MustCompile(`common_memory_breakdown_print: \|[^|]*- [^|]*\|(.*)`)
-	numRe    = regexp.MustCompile(`\d+`)
-	trainRe  = regexp.MustCompile(`"n_ctx_train":(\d+)`)
+	projRe  = regexp.MustCompile(`projected to use (\d+) MiB of device memory vs\. (\d+)`)
+	leaveRe = regexp.MustCompile(`will leave \d+ >= (\d+) MiB`)
+	tableRe = regexp.MustCompile(`common_memory_breakdown_print: \|[^|]*- [^|]*\|(.*)`)
+	numRe   = regexp.MustCompile(`\d+`)
+	trainRe = regexp.MustCompile(`"n_ctx_train":(\d+)`)
 )
 
 // ctxProjection reads the engine's log: planned and free graphics memory, the margin it keeps, and
@@ -69,7 +69,7 @@ func ctxProjection() (planned, free, margin, ctxMiB int) {
 func ctxStart(m *Model, ctx int, j *Job) bool {
 	forceCtx, extraArgs = ctx, []string{"-lv", "4"}
 	defer func() { forceCtx, extraArgs = 0, nil }()
-	if err := startLlama(m, j); err != nil {
+	if err := startEngine(m, j); err != nil {
 		return false
 	}
 	for i := 0; i < 600 && modelState() == "loading"; i++ {
@@ -88,8 +88,18 @@ func ctxK(n int) string {
 	return strconv.Itoa((n+512)/1024) + "K"
 }
 
-// measureContext returns the chosen context and a plain sentence about it.
+// measureContext returns the chosen context and a plain sentence about it. It puts back the model
+// that was running before: measuring has to stop and start the engine many times.
 func measureContext(name string, j *Job) (int, string, error) {
+	before := runningModel()
+	n, msg, err := measureRun(name, j)
+	if before != nil && modelState() == "off" {
+		startModel(before.Name, nil)
+	}
+	return n, msg, err
+}
+
+func measureRun(name string, j *Job) (int, string, error) {
 	m := resolve(name)
 	if m == nil {
 		return 0, "", fmt.Errorf("unknown model %q", name)
@@ -131,7 +141,7 @@ func measureContext(name string, j *Job) (int, string, error) {
 		}
 	}
 	planned, free, margin, ctxMiB := ctxProjection()
-	rss := procMiB(readInt(runf("llama.pid"), 0))
+	rss := procMiB(ourPid("llama"))
 	if ctxMiB <= 0 {
 		stopEngine()
 		return 0, "", fmt.Errorf("the engine did not report its memory use; the default context stays in use")
@@ -163,7 +173,7 @@ func measureContext(name string, j *Job) (int, string, error) {
 	// prove it: start at that size; the engine must say it fits as it is, and the model must answer
 	for try := 0; ; {
 		say("2 of 2: checking " + ctxK(pick))
-		ok := ctxStart(m, pick, j) && procMiB(readInt(runf("llama.pid"), 0)) <= limit
+		ok := ctxStart(m, pick, j) && procMiB(ourPid("llama")) <= limit
 		if ok && free > 0 {
 			b, _ := os.ReadFile(logPath())
 			ok = strings.Contains(string(b), "no changes needed")
@@ -190,7 +200,7 @@ func measureContext(name string, j *Job) (int, string, error) {
 			pick = 8192
 		}
 	}
-	rss = procMiB(readInt(runf("llama.pid"), 0))
+	rss = procMiB(ourPid("llama"))
 	stopEngine()
 	writeFile(ai("ctx-measured", m.Name), strconv.Itoa(pick))
 	msg := fmt.Sprintf("%s: context set to %s tokens (%d), limited by %s. The model's own maximum is %s. At %s it uses about %.1f GB here; each 10,000 tokens cost about %.0f MB.",

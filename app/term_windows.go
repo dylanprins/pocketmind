@@ -16,9 +16,15 @@ func openBrowser(url string) {
 
 // openTerminal opens a new console window that runs the given program.
 func openTerminal(dir string, args ...string) error {
-	a := append([]string{"/c", "start", "Pocketmind", "/D", dir}, args...)
-	c := exec.Command("cmd", a...)
+	// The line is written out here: `start` takes its first quoted word as the window title, and Go
+	// would not put quotes around words without spaces.
+	line := `cmd /c start "Pocketmind" /D ` + winQuote(dir)
+	for _, a := range args {
+		line += " " + winQuote(a)
+	}
+	c := exec.Command("cmd")
 	hideWindow(c)
+	c.SysProcAttr.CmdLine = line
 	return c.Start()
 }
 
@@ -37,6 +43,15 @@ func pickFolder(prompt string) string {
 		return f
 	}
 	return ""
+}
+
+// winQuote puts a word in quotes for cmd (a path may hold spaces or &).
+func winQuote(s string) string {
+	s = strings.ReplaceAll(s, `"`, ``)
+	if strings.HasSuffix(s, `\`) { // a backslash before the closing quote would swallow it; "E:\." is still E:\
+		s += "."
+	}
+	return `"` + s + `"`
 }
 
 func writeWebWrapper(self string) {

@@ -28,8 +28,11 @@ var (
 	machineOnce sync.Once
 )
 
+// out runs a small system command and returns what it printed ("" when it is not there or failed).
 func out(name string, args ...string) string {
-	b, err := exec.Command(name, args...).Output()
+	c := exec.Command(name, args...)
+	hideWindow(c) // Windows: no console window flashing up
+	b, err := c.Output()
 	if err != nil {
 		return ""
 	}

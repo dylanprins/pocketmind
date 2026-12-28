@@ -2,7 +2,7 @@
 # Fields, separated by "|":
 # name|model file|vision file (or -)|speed-up file (or -, or "builtin" when it is inside the model file)|context|memory GB|title|best for|family (optional: rows with the same family are one choice in the menus; the engine decides which row runs)
 # Paths are relative to this folder. "memory GB" is what the model itself uses at that context, measured on a Mac M4 (GPU+RAM on a PC).
-qwen4-compact|qwen4-compact/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf|qwen4-official/mmproj-Qwen4-35B-A3B-Q8_0.gguf|qwen4-official/mtp-Qwen4-35B-A3B-Q8_0.gguf|65536|25|Qwen4 35B compact|Same Qwen4, packed smaller: a little faster and lighter on memory. Fits fully on a 24 GB graphics card (RTX 3090), where it is the default|qwen4
+qwen4-compact|qwen4-compact/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf|qwen4-official/mmproj-Qwen4-35B-A3B-Q8_0.gguf|qwen4-official/mtp-Qwen4-35B-A3B-Q8_0.gguf|65536|25|Qwen4 35B compact|Same Qwen4, packed smaller: a little faster and lighter on memory. Fits fully on a 24 GB graphics card, where it is the default|qwen4
 qwen4-uncensored|qwen4-uncensored/Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-IQ4_XS-00001-of-00002.gguf|qwen4-uncensored/mmproj-Qwen4-35B-A3B-BF16.gguf|builtin|65536|25|Qwen4 35B uncensored|Same as Qwen4 but never refuses. Use when the default says no. Packed small enough to fit fully on a 24 GB graphics card|qwen4-uncensored
 qwen4-fast|mlx/Qwen4-35B-A3B-oQ4e-mtp|-|-|65536|24|Qwen4 35B fast (Mac)|The same Qwen4 on the oMLX engine: about 40 percent faster at writing on Apple Silicon Macs. Reads long prompts a little slower|qwen4
 qwen4-uncensored-fast|mlx/Huihui-Qwen4-35B-A3B-abliterated-oQ3e-mtp|-|-|65536|20|Qwen4 uncens. fast (Mac)|An uncensored Qwen4 on the oMLX engine (a different edit than qwen4-uncensored). Apple Silicon Macs only|qwen4-uncensored
@@ -15,4 +15,4 @@ gptoss|backups/gpt-oss-20b/gpt-oss-20b-MXFP4.gguf|-|-|65536|14|gpt-oss 20B|Faste
 bolt|backups/nemotron-bolt-e4b/Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf|backups/nemotron-bolt-e4b/Nemotron-3.5-Bolt-E4B-mmproj-BF16.gguf|-|32768|8|Nemotron Bolt E4B|Best small all-rounder for a 16 GB laptop: codes well, reads images
 medgemma-small|backups/medgemma2-e4b/medgemma-2-E4B-it-Q4_K_M.gguf|backups/medgemma2-e4b/mmproj-medgemma-2-E4B-it-Q8_0.gguf|-|32768|7|MedGemma 2 E4B (small)|Medical questions and photos on a 16 GB laptop
 small|backups/gemma4-e4b-small/gemma-4-E4B-it-Q4_0.gguf|backups/gemma4-e4b-small/mmproj-gemma-4-E4B-it-Q8_0.gguf|-|32768|5|Gemma 4 E4B (small)|Low power. Simple questions, translating, reading photos
-tiny|backups/qwen3.5-4b-tiny/Qwen3.5-4B-Q4_K_M.gguf|backups/qwen3.5-4b-tiny/mmproj-Qwen3.5-4B-Q8_0.gguf|-|32768|5|Qwen3.5 4B (tiny)|Smallest. For the 8 GB MacBook Neo or running on battery
+tiny|backups/qwen3.5-4b-tiny/Qwen3.5-4B-Q4_K_M.gguf|backups/qwen3.5-4b-tiny/mmproj-Qwen3.5-4B-Q8_0.gguf|-|32768|5|Qwen3.5 4B (tiny)|Smallest. For a computer with 8 GB of memory, or running on battery

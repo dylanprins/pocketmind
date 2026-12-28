@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Hermes Agent (Nous Research, hermesagent.com) is not part of Pocketmind and is never stored on the
@@ -46,6 +47,61 @@ func hermesEnv() []string {
 		return setEnv(env, "HERMES_HOME", hermesDir())
 	}
 	return setEnv(env, "HOME", hermesDir(), "HERMES_HOME", filepath.Join(hermesDir(), ".hermes"))
+}
+
+// hermesHome: Hermes's own folder with its settings, chats and memory (and its installed parts).
+func hermesHome() string {
+	if runtime.GOOS == "windows" {
+		return hermesDir()
+	}
+	return filepath.Join(hermesDir(), ".hermes")
+}
+
+// What a person builds up in Hermes: chats and sessions (state.db), memory, skills, its character,
+// boards and schedules. A few megabytes. Not its settings (they name this computer's model) and
+// not its installed parts.
+var hermesKeep = []string{"state.db", "state.db-wal", "memories", "sessions", "skills", "SOUL.md", "kanban.db", "kanban.db-wal", "projects.db", "cron"}
+
+// Hermes cannot keep its data on the drive itself: its installed parts live in the same folder and
+// need a normal disk. So that data travels as a copy: hermesTake brings the newest set from the
+// drive when Hermes starts here, hermesGive puts this computer's set on the drive when it stops.
+// Whole sets, never a mix of two, so nothing shows up twice.
+
+func hermesSet() string { return own("hermes") }
+
+func copyItems(from, to string, names []string) {
+	for _, n := range names {
+		src, dst := filepath.Join(from, n), filepath.Join(to, n)
+		os.RemoveAll(dst)
+		if isDir(src) {
+			copyTree(src, dst)
+		} else if exists(src) {
+			copyFile(src, dst, 0o600)
+		}
+	}
+}
+
+func hermesTake() {
+	onDrive, here := readTrim(filepath.Join(hermesSet(), "given")), readTrim(filepath.Join(hermesHome(), ".pocketmind-given"))
+	if ownDir == aiDir || onDrive == "" || onDrive <= here || hermesRunning() {
+		return // nothing newer on the drive (or Hermes is at work: not now)
+	}
+	// what this computer had goes aside once, in case it was used without its set reaching the drive
+	copyItems(hermesHome(), filepath.Join(hermesHome(), "backups", "before-drive-set"), hermesKeep)
+	copyItems(hermesSet(), hermesHome(), hermesKeep)
+	os.Remove(filepath.Join(hermesHome(), "state.db-shm"))
+	os.Remove(filepath.Join(hermesHome(), "kanban.db-shm"))
+	writeFile(filepath.Join(hermesHome(), ".pocketmind-given"), onDrive)
+}
+
+func hermesGive() {
+	if ownDir == aiDir || !hermesInstalled() || !exists(filepath.Join(hermesHome(), "state.db")) {
+		return
+	}
+	now := strconv.FormatInt(time.Now().Unix(), 10)
+	copyItems(hermesHome(), hermesSet(), hermesKeep)
+	writeFile(filepath.Join(hermesSet(), "given"), now)
+	writeFile(filepath.Join(hermesHome(), ".pocketmind-given"), now)
 }
 
 func hx(args ...string) (string, error) {
@@ -111,6 +167,7 @@ func installHermes(j *Job) error {
 
 // hermesConfigure points Hermes at the running model. Hermes needs at least 64,000 tokens of context.
 func hermesConfigure() error {
+	hermesTake()
 	ctx := readInt(runf("llama.ctx"), 65536)
 	if ctx < 64000 {
 		return fmt.Errorf("Hermes needs a context of at least 64,000 tokens; %s runs with %d. Use a bigger model (qwen4), or Pi for small models", readTrim(runf("llama.model")), ctx)
@@ -143,6 +200,7 @@ func hermesRunning() bool { return hermesInstalled() && portOpen(portHermes) }
 
 // stopHermes stops Hermes's helper process; it only touches the copy Pocketmind installed.
 func stopHermes() {
+	defer hermesGive()
 	if !hermesRunning() {
 		return
 	}
@@ -166,7 +224,7 @@ func removeHermes() error {
 
 // runHermes: Hermes in this terminal.
 func runHermes(wd string) error {
-	if err := ensureReady(""); err != nil {
+	if err := ensureReady(); err != nil {
 		return err
 	}
 	if err := installHermes(nil); err != nil {
@@ -179,5 +237,9 @@ func runHermes(wd string) error {
 		wd = defaultWorkdir()
 	}
 	fmt.Printf("  Hermes · local model %s · /quit to come back\n", readTrim(runf("llama.model")))
-	return runInTerminal(wd, hermesEnv(), hermesBin())
+	err := runInTerminal(wd, hermesEnv(), hermesBin())
+	if !hermesRunning() {
+		hermesGive()
+	}
+	return err
 }
