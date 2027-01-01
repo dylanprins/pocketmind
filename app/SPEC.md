@@ -330,6 +330,17 @@ beside it, then the sections Chat, Models, Agents, Library, Downloads, Activity,
 the program about once a second. The live figures show in a panel at the foot of the side bar, on
 the Activity section and as a context ring beside the message box.
 
+A strip above every section (`#work-strip`) shows each running job of kind `start`, `agent` and
+`service`: what it is, its latest message, how long it has been going, Cancel, and a bar that slides
+while the size is not known. A `start` job is left out of the strip in the Chat section while the
+model is loading, because Chat then shows it itself. The same message also shows at the thing that
+was clicked: the Hermes chat row under Agents, the model's row under Models, and under the buttons
+of Library. Jobs of kind `model` and `library` are drawn under Downloads and as a percentage in the
+top bar, and `measure` in the model's row. A button whose request is still going shows a spinner
+and, where it has one, a verb ("Stopping", "Removing"). The strip is not a live region, so a screen
+reader does not read out every step. With reduced motion the spinner is a still ring and the sliding
+bar an even tint.
+
 ## Menu bar and tray icon
 
 The same menu everywhere: Open Pocketmind, Quit (the model keeps running), Quit and stop the model.

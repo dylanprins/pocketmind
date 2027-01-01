@@ -55,6 +55,12 @@ a { color: inherit; text-underline-offset: 3px; }
 .text-btn { min-height: 32px; padding: 4px 0; border: 0; background: none; color: var(--quiet); white-space: nowrap; }
 .text-btn:hover { color: var(--text); text-decoration: underline; }
 [aria-disabled="true"] { opacity: .5; cursor: default; }
+button.busy { opacity: 1; cursor: progress; }
+
+/* Something is being worked on */
+.spin { display: inline-block; flex: none; width: 12px; height: 12px; margin-right: 8px; border: 2px solid var(--live); border-top-color: transparent; border-radius: 50%; vertical-align: -1px; animation: turn .9s linear infinite; }
+@keyframes turn { to { transform: rotate(1turn); } }
+@keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(334%); } }
 
 /* Top bar */
 .top {
@@ -84,6 +90,7 @@ a { color: inherit; text-underline-offset: 3px; }
 .switch i::after { content: ""; position: absolute; left: 3px; top: 3px; width: 10px; height: 10px; border-radius: 50%; background: var(--quiet); transition: transform .15s; }
 .switch[aria-checked="true"] i { background: var(--text); border-color: var(--text); }
 .switch[aria-checked="true"] i::after { background: var(--bg); transform: translateX(14px); }
+.switch.busy i::after { background: var(--live); animation: breathe .6s ease-in-out infinite alternate; }
 
 .quit { flex: none; font-size: 14px; }
 a.now { text-decoration: none; }
@@ -157,6 +164,20 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height:
 .notice { display: flex; align-items: flex-start; gap: 20px; padding: 10px 24px; background: var(--raise); }
 .notice + .notice { border-top: 1px solid var(--line); }
 .notice p { flex: 1; padding: 5px 0; overflow-wrap: anywhere; }
+
+/* Running work, above every section */
+#work-strip { flex: none; max-height: 40%; overflow-y: auto; background: var(--raise); }
+#work-strip:empty { display: none; }
+.work { display: flex; align-items: center; gap: 4px 12px; padding: 10px 24px; }
+.work + .work { border-top: 1px solid var(--line); }
+#notices:not(:empty) + #work-strip { border-top: 1px solid var(--line); }
+.work .spin { margin: 0; }
+.work b { font-weight: 600; }
+.work-text { flex: 1; min-width: 0; color: var(--quiet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work .bar { flex: 0 0 120px; margin: 0; }
+.work-line { overflow-wrap: anywhere; }
+.page > .work-line { display: block; margin-top: 12px; }
+.model > .work-line { grid-column: 1 / -1; }
 
 /* Chat */
 .chat { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; }
@@ -301,11 +322,12 @@ code, pre { font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liber
 .agent { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 24px; align-items: center; width: 100%; padding: 22px 0; border: 0; border-top: 1px solid var(--line); background: none; text-align: left; }
 .agent strong { display: block; font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
 .agent .open { padding: 6px 16px; border: 1px solid var(--edge); border-radius: 8px; font-weight: 500; }
-.agent:hover .open { background: var(--text); border-color: var(--text); color: var(--bg); }
+.agent:not(.busy):hover .open { background: var(--text); border-color: var(--text); color: var(--bg); }
 
 .job-top { display: flex; justify-content: space-between; align-items: center; gap: 20px; }
 .bar { height: 6px; margin: 8px 0; border-radius: 3px; background: var(--line); overflow: hidden; }
 .bar div { height: 100%; background: var(--live); }
+.bar.moving div { width: 30%; animation: slide 1.6s linear infinite; }
 .path { margin-top: 18px; font-size: 16px; overflow-wrap: anywhere; }
 .guide-link { display: block; width: 100%; padding: 11px 0; border: 0; border-top: 1px solid var(--line); text-decoration: none; }
 .guide-link:hover { text-decoration: underline; }
@@ -344,6 +366,11 @@ dialog input { width: 100%; margin-top: 16px; padding: 9px 12px; border: 1px sol
   #chat-list button { padding: 10px 12px; font-size: 15px; }
   .chats-toggle { display: block; }
   .notice { padding: 8px 16px; }
+  /* Name, time and Cancel on the first line, then the step, then the bar */
+  .work { flex-wrap: wrap; padding: 8px 16px; }
+  .work b { flex: 1; min-width: 0; }
+  .work-text { order: 1; flex: 1 0 100%; white-space: normal; overflow-wrap: anywhere; }
+  .work .bar { order: 2; flex: 1 0 100%; margin: 4px 0; }
   .chat-head, .messages, .folders { padding-left: 16px; padding-right: 16px; }
   .composer-wrap { padding: 0 12px 8px; }
   .composer-foot { gap: 12px; padding: 0 8px; }
@@ -400,4 +427,6 @@ dialog input { width: 100%; margin-top: 16px; padding: 9px 12px; border: 1px sol
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+  /* A block that stands still would look like the part that is done, so the whole bar is tinted */
+  .bar.moving div { width: 100%; opacity: .4; }
 }
