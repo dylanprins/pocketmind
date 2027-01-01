@@ -23,7 +23,7 @@ func startDetached(logPath string, env []string, dir string, name string, args .
 	if env != nil {
 		c.Env = env
 	}
-	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	ownGroup(c)
 	if err := c.Start(); err != nil {
 		return 0, err
 	}
@@ -54,6 +54,9 @@ func killTree(pid int) {
 }
 
 func hideWindow(c *exec.Cmd) {}
+
+// ownGroup makes a program the leader of its own group, so killTree also ends what it starts.
+func ownGroup(c *exec.Cmd) { c.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
 
 // procStamp: when a process was started, in a form that never changes while it lives and that no
 // later process with the same number shares ("" when there is no such process).

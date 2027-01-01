@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -212,10 +213,16 @@ func startModelJob(name string) *Job {
 		}
 		j.say("loading " + m.Name + " (big models take a minute or two)")
 		if err := waitReady(j, 20*time.Minute); err != nil {
+			if j.cancelled() {
+				stopEngine()
+			}
 			return err
 		}
 		if isOffline() {
 			startKiwix(j)
+			if !isOffline() { // switched off in the meantime
+				stopKiwix()
+			}
 		}
 		j.say("")
 		return nil
@@ -330,19 +337,30 @@ func serve(open bool) error {
 	}))
 	mux.HandleFunc("/api/mode", api("POST", func(w http.ResponseWriter, r *http.Request) {
 		off := str(body(r), "mode") == "offline"
+		if !off {
+			stopJobs("service")
+		}
 		setOffline(off)
 		if off && modelState() != "off" {
-			runJob("start", "Starting the library", "library", 0, func(j *Job) error { return startKiwix(j) })
+			// a job that was cancelled a moment ago does not start the library any more
+			if j := runningJob("service", "library"); j == nil || j.cancelled() {
+				runJob("service", "Starting the library", "library", 0, startKiwix)
+			}
 		}
 		jsonOut(w, map[string]any{"ok": true})
 	}))
 	mux.HandleFunc("/api/hermes/remove", api("POST", func(w http.ResponseWriter, r *http.Request) {
+		if runningJob("agent", "hermes-chat") != nil {
+			jsonErr(w, 409, "Hermes chat is being opened right now; wait until that is done, or cancel it first")
+			return
+		}
 		if err := removeHermes(); err != nil {
 			jsonErr(w, 500, err.Error())
 			return
 		}
 		jsonOut(w, map[string]any{"ok": true})
 	}))
+	var hermesMu sync.Mutex // two clicks at once: the second finds the job of the first
 	mux.HandleFunc("/api/agents/open", api("POST", func(w http.ResponseWriter, r *http.Request) {
 		m := body(r)
 		agent, folder := str(m, "agent"), str(m, "folder")
@@ -351,23 +369,44 @@ func serve(open bool) error {
 			return
 		}
 		if agent == "hermes-chat" {
-			j := runJob("start", "Opening Hermes chat", "hermes", 0, func(j *Job) error {
+			hermesMu.Lock()
+			defer hermesMu.Unlock()
+			if j := runningJob("agent", "hermes-chat"); j != nil {
+				jsonOut(w, map[string]any{"job": j.ID})
+				return
+			}
+			j := runJob("agent", "Opening Hermes chat", "hermes-chat", 0, func(j *Job) error {
+				started := false
 				if modelState() == "off" {
-					if _, err := startModel(recommended().Name, j); err != nil {
+					rec := recommended()
+					if rec == nil {
+						return fmt.Errorf("could not choose a model for this computer; start one under Models first")
+					}
+					if _, err := startModel(rec.Name, j); err != nil {
 						return err
 					}
+					started = true
 				}
 				j.say("waiting for the model")
 				if err := waitReady(j, 20*time.Minute); err != nil {
+					if started && j.cancelled() { // a model that was started elsewhere stays
+						stopEngine()
+					}
 					return err
 				}
 				if err := installHermes(j); err != nil {
 					return err
 				}
+				if j.cancelled() {
+					return fmt.Errorf("cancelled")
+				}
 				j.say("starting Hermes's chat window")
 				link, err := hermesChatLink()
 				if err != nil {
 					return err
+				}
+				if j.cancelled() {
+					return fmt.Errorf("cancelled")
 				}
 				openBrowser(link)
 				j.say("")
@@ -579,7 +618,11 @@ func serve(open bool) error {
 }
 
 // quitProgram ends the program; with stop also everything it started (model, library, Hermes).
+// An agent that is being installed is stopped first: its installer would go on without Pocketmind.
 func quitProgram(stop bool) {
+	for end := time.Now().Add(12 * time.Second); stopJobs("agent") > 0 && time.Now().Before(end); {
+		time.Sleep(100 * time.Millisecond)
+	}
 	if stop {
 		stopAll()
 	} else {

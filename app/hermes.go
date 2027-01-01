@@ -39,7 +39,25 @@ func hermesBin() string {
 	return found
 }
 
-func hermesInstalled() bool { p := hermesBin(); return p != "" && exists(p) }
+// hermesUnfinished is a file that is there while the installer runs. It stays after a cancel, and when
+// Pocketmind itself ended during the install: what is there then does not count as installed, and the
+// next open runs the installer again. It goes when the installer ends by itself, also with an error.
+// It holds the number and start time of the Pocketmind that installs, and is empty after a cancel.
+func hermesUnfinished() string { return filepath.Join(hermesDir(), ".pocketmind-installing") }
+
+// hermesInstalling: is a Pocketmind that still runs, this one or another, installing Hermes now?
+func hermesInstalling() bool {
+	pid, stamp, _ := strings.Cut(readTrim(hermesUnfinished()), " ")
+	return sameProc(atoiSafe(pid), stamp)
+}
+
+func hermesInstalled() bool {
+	if exists(hermesUnfinished()) { // asked first: looking for the program can take long on Windows
+		return false
+	}
+	p := hermesBin()
+	return p != "" && exists(p)
+}
 
 func hermesEnv() []string {
 	env := setEnv(os.Environ(), "OPENAI_API_KEY", "local")
@@ -139,41 +157,79 @@ func installHermes(j *Job) error {
 	if hermesInstalled() {
 		return nil
 	}
+	if err := hermesContext(); err != nil {
+		return err
+	}
+	if hermesInstalling() {
+		return fmt.Errorf("Hermes is already being installed")
+	}
 	os.MkdirAll(hermesDir(), 0o755)
 	log := ai("logs", "hermes-install.log")
+	var stop <-chan struct{}
+	var show func(string)
 	if j != nil {
-		j.say("downloading and installing Hermes from hermesagent.com (several minutes, about 6 GB)")
+		j.say("installing Hermes (about 6 GB, several minutes)")
+		stop = j.cancel
+		show = func(l string) { j.say("installing Hermes: " + l) }
+	} else { // in a terminal: each line over the last, cut so it never wraps
+		_, cols := ttySize()
+		show = func(l string) { fmt.Printf("\r\033[K  %.*s", cols-3, l) }
+		defer fmt.Print("\r\033[K")
 	}
-	var err error
+	line := func(l string) {
+		if l = plainLine(l); l != "" {
+			show(l)
+		}
+	}
+	if err := writeFile(hermesUnfinished(), fmt.Sprintf("%d %s", os.Getpid(), procStamp(os.Getpid()))); err != nil {
+		return err
+	}
+	defer func() {
+		if exists(hermesUnfinished()) { // not finished: nobody is installing any more
+			writeFile(hermesUnfinished(), "")
+		}
+	}()
 	if runtime.GOOS == "windows" {
 		ins := filepath.Join(hermesDir(), "install.ps1")
-		if err = httpGetFile("https://hermesagent.com/install.ps1", ins); err != nil {
+		if err := httpGetFile("https://hermesagent.com/install.ps1", ins); err != nil {
 			return fmt.Errorf("could not reach hermesagent.com: %v", err)
 		}
-		_, err = runLogged(log, hermesEnv(), "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ins,
+		runLive(log, hermesEnv(), stop, line, "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ins,
 			"-HermesHome", hermesDir(), "-NonInteractive", "-IncludeDesktop", "-SkipBrowser", "-SkipComputerUse", "-NoGatewayService")
 	} else {
 		ins := filepath.Join(hermesDir(), "install.sh")
-		if err = httpGetFile("https://hermesagent.com/install.sh", ins); err != nil {
+		if err := httpGetFile("https://hermesagent.com/install.sh", ins); err != nil {
 			return fmt.Errorf("could not reach hermesagent.com: %v", err)
 		}
-		_, err = runLogged(log, hermesEnv(), "bash", ins, "--non-interactive", "--include-desktop", "--skip-browser", "--skip-computer-use", "--no-gateway-service")
+		runLive(log, hermesEnv(), stop, line, "bash", ins, "--non-interactive", "--include-desktop", "--skip-browser", "--skip-computer-use", "--no-gateway-service")
 	}
+	if j.cancelled() {
+		return fmt.Errorf("cancelled")
+	}
+	os.Remove(hermesUnfinished())
 	if !hermesInstalled() {
 		return fmt.Errorf("Hermes did not install (details: %s)", log)
 	}
 	return nil
 }
 
-// hermesConfigure points Hermes at the running model. Hermes needs at least 64,000 tokens of context.
-func hermesConfigure() error {
-	hermesTake()
-	ctx := readInt(runf("llama.ctx"), 65536)
-	if ctx < 64000 {
+// hermesContext refuses a running model whose context is too small: Hermes itself needs at least
+// 64,000 tokens. It is asked before the install too, so nobody downloads 6 GB for nothing.
+func hermesContext() error {
+	if ctx := readInt(runf("llama.ctx"), 65536); ctx < 64000 {
 		return fmt.Errorf("Hermes needs a context of at least 64,000 tokens; %s runs with %d. Use a bigger model (qwen4), or Pi for small models", readTrim(runf("llama.model")), ctx)
 	}
+	return nil
+}
+
+// hermesConfigure points Hermes at the running model.
+func hermesConfigure() error {
+	hermesTake()
+	if err := hermesContext(); err != nil {
+		return err
+	}
 	for _, kv := range [][2]string{{"model.default", apiModel()}, {"model.provider", "custom"},
-		{"model.base_url", fmt.Sprintf("http://127.0.0.1:%d/v1", enginePort())}, {"model.context_length", strconv.Itoa(ctx)}, {"updates.check", "false"}} {
+		{"model.base_url", fmt.Sprintf("http://127.0.0.1:%d/v1", enginePort())}, {"model.context_length", strconv.Itoa(readInt(runf("llama.ctx"), 65536))}, {"updates.check", "false"}} {
 		if o, err := hx("config", "set", kv[0], kv[1]); err != nil {
 			return fmt.Errorf("could not write Hermes's settings: %s", lastLines(o, 2))
 		}
@@ -218,6 +274,9 @@ func stopHermes() {
 }
 
 func removeHermes() error {
+	if hermesInstalling() {
+		return fmt.Errorf("Hermes is being installed right now; wait until that is done")
+	}
 	stopHermes()
 	return os.RemoveAll(hermesDir())
 }

@@ -66,6 +66,10 @@ func killTree(pid int) {
 
 func hideWindow(c *exec.Cmd) { c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true} }
 
+// ownGroup prepares a program that killTree may have to end. Windows finds a program's children by
+// their parent, so no group is needed; the program keeps a console, which is only hidden.
+func ownGroup(c *exec.Cmd) { hideWindow(c) }
+
 // procStamp: when a process was started, in a form that never changes while it lives and that no
 // later process with the same number shares ("" when there is no such process).
 func procStamp(pid int) string {

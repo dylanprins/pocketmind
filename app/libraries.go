@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -75,8 +76,15 @@ func stopKiwix() {
 	os.Remove(runf("kiwix.stamp"))
 }
 
+var kiwixMu sync.Mutex // one start at a time: each may rebuild the list of archives
+
 // startKiwix starts the library server. The list of archives is rebuilt only when the files changed.
 func startKiwix(j *Job) error {
+	kiwixMu.Lock()
+	defer kiwixMu.Unlock()
+	if j.cancelled() {
+		return fmt.Errorf("cancelled")
+	}
 	if kiwixState() == "ready" {
 		return nil
 	}
@@ -100,6 +108,10 @@ func startKiwix(j *Job) error {
 		n := 0
 		manage := ai("bin", exeName("kiwix-manage"))
 		for _, z := range zims {
+			if j.cancelled() {
+				os.Remove(lib) // half a list must not pass for the whole one
+				return fmt.Errorf("cancelled")
+			}
 			if j != nil {
 				j.say(fmt.Sprintf("indexing the library: %d of %d archives", n+1, len(zims)))
 			}
@@ -118,8 +130,12 @@ func startKiwix(j *Job) error {
 		return err
 	}
 	notePid("kiwix", pid)
-	for i := 0; i < 40 && !portOpen(portKiwix); i++ {
+	for i := 0; i < 40 && !portOpen(portKiwix) && pidAlive(pid) && !j.cancelled(); i++ {
 		time.Sleep(250 * time.Millisecond)
+	}
+	if j.cancelled() {
+		stopKiwix()
+		return fmt.Errorf("cancelled")
 	}
 	if !pidAlive(pid) {
 		return fmt.Errorf("the library server did not start (details: %s)", ai("logs", "kiwix-serve.log"))
