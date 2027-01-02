@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -27,17 +28,18 @@ func askYes(q string) bool {
 // progress prints a job's progress on one line until it ends.
 func follow(j *Job) error {
 	last := ""
+	_, cols := ttySize()
 	for {
 		jobsMu.Lock()
 		state, msg := j.State, j.Message
 		jobsMu.Unlock()
-		done, total := j.DoneBytes, j.TotalBytes
+		done, total := atomic.LoadInt64(&j.DoneBytes), atomic.LoadInt64(&j.TotalBytes)
 		line := msg
 		if total > 0 {
 			line = fmt.Sprintf("%s  %.1f of %.1f GB  %s", j.Label, gb(done), gb(total), msg)
 		}
 		if line != last && line != "" {
-			fmt.Printf("\r\033[K  %s", line)
+			fmt.Printf("\r\033[K  %.*s", cols-3, line) // cut, so it never wraps
 			last = line
 		}
 		if state != "running" {
@@ -47,8 +49,13 @@ func follow(j *Job) error {
 			}
 			return nil
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond) // short: an agent that is installed already must open at once
 	}
+}
+
+// followed runs fn as a job and prints its progress in this terminal.
+func followed(label string, fn func(j *Job) error) error {
+	return follow(runJob("agent", label, "", 0, fn))
 }
 
 func printStatus() {
@@ -147,6 +154,9 @@ func uiAlive(base string) bool {
 func askInstallHermes() error {
 	if hermesInstalled() {
 		return nil
+	}
+	if err := hermesContext(); err != nil { // before the question, not after the answer
+		return err
 	}
 	say("Hermes Agent is a separate program by Nous Research (hermesagent.com). It is downloaded from its makers: about 6 GB on this computer, several minutes.")
 	if !askYes("Download and install Hermes now?") {

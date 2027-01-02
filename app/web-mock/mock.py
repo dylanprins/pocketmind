@@ -60,7 +60,7 @@ started = time.time()
 S = {
     "mode": "normal", "pref": "auto", "dataDir": "/Volumes/SanDisk/Pocketmind",
     "model": {"state": "ready", "family": "qwen4", "name": "qwen4-turbo", "engine": "splash"},
-    "ready_at": 0, "hermes": {"installed": True, "running": False}, "next": 2,
+    "ready_at": 0, "hermes": {"installed": False, "running": False}, "next": 2,
     "ctx": 0, "measured": {"medgemma": 65536},
     "jobs": [{"id": "1", "kind": "model", "target": "lightning", "label": "Nemotron 3.5 Lightning 30B", "state": "running",
               "doneBytes": 0, "totalBytes": int(11.4 * GB), "message": "", "_from": started - 60}],
@@ -78,6 +78,10 @@ CHAT_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 SEES = {"qwen4", "qwen4-uncensored", "medgemma", "bolt", "medgemma-small", "small"}  # families that read pictures
 PACKS = {p[0]: {"id": p[0], "engines": p[1], "onDrive": p[2], "sizeGB": p[3], "missingGB": p[4]} for f in FAMILIES for p in f[7]}
 
+HERMES_STEPS = ["waiting for the model", "installing Hermes (about 6 GB, several minutes)",
+                "installing Hermes: Downloading electron-v44.12.1-darwin-arm64.zip",
+                "installing Hermes: Building apps/desktop", "starting Hermes's chat window"]
+
 
 def tick():
     """Move the pretend work forward."""
@@ -90,7 +94,9 @@ def tick():
     for j in S["jobs"]:
         if j["state"] == "running" and j["kind"] == "measure":
             measure_step(j, now - j["_from"])
-        if j["state"] != "running" or j["kind"] in ("start", "measure"):
+        if j["state"] == "running" and j["kind"] in ("agent", "service"):
+            work_step(j, now - j["_from"])
+        if j["state"] != "running" or j["kind"] in ("start", "measure", "agent", "service"):
             continue
         j["doneBytes"] = min(j["totalBytes"], int((now - j["_from"]) * 55e6))
         if j["doneBytes"] >= j["totalBytes"]:
@@ -104,6 +110,22 @@ def tick():
 
 def model_off():
     S["model"] = {"state": "off", "family": "", "name": "", "engine": ""}
+
+
+def work_step(job, age):
+    """Installing and opening Hermes takes 20 seconds, starting the library 8."""
+    if age >= (20 if job["kind"] == "agent" else 8):
+        job["state"] = "done"
+        if job["kind"] == "agent":
+            S["hermes"] = {"installed": True, "running": True}
+    elif job["kind"] == "agent":
+        job["message"] = HERMES_STEPS[int(age / 4)]
+    else:
+        job["message"] = f"indexing the library: {int(age) + 1} of 8 archives"
+
+
+def running_job(kind):
+    return next((j for j in S["jobs"] if j["kind"] == kind and j["state"] == "running"), None)
 
 
 def measure_step(job, age):
@@ -150,7 +172,7 @@ def state():
         "model": {"state": m["state"], "name": m["name"], "family": m["family"], "port": 8013 if on else 0, "ctx": (S["ctx"] or 65536) if on else 0,
                   "vision": m["state"] == "ready" and m["family"] in SEES},
         "ctxSetting": S["ctx"],
-        "library": {"state": "ready" if S["mode"] == "offline" else "off", "count": sum(x[3] for x in LIBRARIES),
+        "library": {"state": "off" if S["mode"] != "offline" else "loading" if running_job("service") else "ready", "count": sum(x[3] for x in LIBRARIES),
                     "port": 8090 if S["mode"] == "offline" else 0},
         "hermes": S["hermes"], "dataDir": S["dataDir"], "kitDir": "/Volumes/SanDisk/Pocketmind", "freeGB": 412.6, "recommended": "qwen4",
     }
@@ -309,7 +331,7 @@ class Handler(BaseHTTPRequestHandler):
             if what == "software":
                 return self.reply(software())
             if what == "jobs":
-                return self.reply([{k: v for k, v in j.items() if k[0] != "_"} for j in S["jobs"]])
+                return self.reply([{**{k: v for k, v in j.items() if k[0] != "_"}, "started": int(j["_from"] * 1000)} for j in S["jobs"]])
             if what == "allowed-sites":
                 return self.reply({"sites": SITES})
             if what == "chats":
@@ -401,6 +423,8 @@ class Handler(BaseHTTPRequestHandler):
         if what == "folders/pick":
             time.sleep(1)
             return self.reply({"path": "/Users/you/Documents/Boat notes"})
+        if what in ("hermes/remove", "models/remove", "libraries/remove", "stop"):
+            time.sleep(2)  # long enough to see the busy button
         with LOCK:
             tick()
             self.change(what, body)
@@ -458,6 +482,11 @@ class Handler(BaseHTTPRequestHandler):
             if body.get("mode") not in ("normal", "offline"):
                 return self.fail("Choose normal or offline.")
             S["mode"] = body["mode"]
+            job = running_job("service")
+            if S["mode"] == "normal" and job:
+                job["state"] = "done"
+            elif S["mode"] == "offline" and not job and S["model"]["state"] == "ready":
+                ok = add_job("service", "library", "Starting the library", 0, "indexing the library: 1 of 8 archives")
         elif what == "context":
             value = str(body.get("value", ""))
             S["ctx"] = int(value) if value.isdigit() and int(value) >= 4096 else 0
@@ -475,6 +504,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail("That agent does not exist.")
             if S["model"]["state"] != "ready":
                 return self.fail("Start a model first. The agent uses it.", 409)
+            if body["agent"] == "hermes-chat" and not S["hermes"]["installed"]:
+                job = running_job("agent")
+                ok = {"ok": True, "job": job["id"]} if job else add_job("agent", "hermes-chat", "Opening Hermes chat", 0, HERMES_STEPS[0])
         elif what == "location":
             S["dataDir"] = "/Volumes/SanDisk/Pocketmind" if body.get("path") == "default" else body.get("path", S["dataDir"])
         elif what == "location/pick":

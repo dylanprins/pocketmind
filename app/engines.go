@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -174,7 +175,7 @@ func startModel(name string, j *Job) (*Model, error) {
 	}
 	if !m.have() {
 		if j != nil {
-			j.TotalBytes += sumBytes(m.missing())
+			atomic.AddInt64(&j.TotalBytes, sumBytes(m.missing()))
 		}
 		if err := fetchAll(m.missing(), modelPath, j); err != nil {
 			return nil, err
@@ -205,6 +206,9 @@ func startLlama(m *Model, j *Job) error {
 		return err
 	}
 	needLibgomp(j)
+	if j.cancelled() { // before the model that runs now is stopped
+		return fmt.Errorf("cancelled")
+	}
 	stopEngineNow()
 	if portOpen(portLlama) {
 		return fmt.Errorf("port %d is in use by another program (maybe an AI server started outside Pocketmind); close it and try again", portLlama)
@@ -287,6 +291,9 @@ func startSplash(m *Model, j *Job) error {
 	if app == "" {
 		return fmt.Errorf("Splash did not unpack as expected")
 	}
+	if j.cancelled() { // before the model that runs now is stopped
+		return fmt.Errorf("cancelled")
+	}
 	stopEngineNow()
 	if portOpen(portSplash) {
 		return fmt.Errorf("port %d is in use by another program; close it and try again", portSplash)
@@ -342,8 +349,14 @@ func installOMLX(j *Job) error {
 			return err
 		}
 	}
+	var stop <-chan struct{}
+	if j != nil {
+		stop = j.cancel
+	}
 	base := ai("omlx", "python", "bin", "python3")
-	if o, err := runLogged(ai("logs", "setup.log"), nil, base, "-m", "venv", ai("omlx", "venv")); err != nil {
+	if o, err := runLive(ai("logs", "setup.log"), nil, stop, nil, base, "-m", "venv", ai("omlx", "venv")); j.cancelled() {
+		return fmt.Errorf("cancelled")
+	} else if err != nil {
 		return fmt.Errorf("could not prepare Python for oMLX: %s", o)
 	}
 	vpy := ai("omlx", "venv", "bin", "python")
@@ -362,7 +375,11 @@ func installOMLX(j *Job) error {
 	} else {
 		args = []string{"-m", "pip", "install", "-q", wheel}
 	}
-	if o, err := runLogged(ai("logs", "setup.log"), nil, vpy, args...); err != nil {
+	if o, err := runLive(ai("logs", "setup.log"), nil, stop, nil, vpy, args...); j.cancelled() || err != nil {
+		os.Remove(omlxBin()) // half an install must not count as installed
+		if j.cancelled() {
+			return fmt.Errorf("cancelled")
+		}
 		return fmt.Errorf("could not install oMLX: %s", lastLines(o, 3))
 	}
 	if !exists(omlxBin()) {
@@ -377,6 +394,9 @@ func startOMLX(m *Model, j *Job) error {
 	}
 	if err := installOMLX(j); err != nil {
 		return err
+	}
+	if j.cancelled() { // before the model that runs now is stopped
+		return fmt.Errorf("cancelled")
 	}
 	stopEngineNow()
 	if portOpen(portOMLX) {
@@ -427,12 +447,12 @@ func startOMLX(m *Model, j *Job) error {
 	return nil
 }
 
-// waitReady waits until the model answers. It returns an error with the end of the log when the engine stopped.
+// waitReady waits until the model answers. It returns an error with the end of the log when the engine
+// stopped. A cancel ends only the wait: the caller stops the engine when it started it itself.
 func waitReady(j *Job, max time.Duration) error {
 	end := time.Now().Add(max)
 	for time.Now().Before(end) {
-		if j != nil && j.cancelled() {
-			stopEngine()
+		if j.cancelled() {
 			return fmt.Errorf("cancelled")
 		}
 		switch modelState() {

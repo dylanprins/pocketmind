@@ -191,7 +191,7 @@ func runInTerminal(dir string, env []string, name string, args ...string) error 
 
 // runClaude: Claude Code on the local model. mode: ask | edit | auto.
 func runClaude(wd, mode string, extra []string) error {
-	if err := installClaude(nil); err != nil {
+	if err := followed("Claude Code", installClaude); err != nil {
 		return err
 	}
 	if runtime.GOOS == "windows" {
@@ -259,10 +259,15 @@ func runClaude(wd, mode string, extra []string) error {
 
 // runPi: Pi (pi.dev), a small and fast agent. It does not ask before it runs commands.
 func runPi(wd string, extra []string) error {
-	if err := installPi(nil); err != nil {
+	if err := followed("Pi", func(j *Job) error {
+		if err := installPi(j); err != nil {
+			return err
+		}
+		installPiTools(j)
+		return nil
+	}); err != nil {
 		return err
 	}
-	installPiTools(nil)
 	if err := ensureReady(); err != nil {
 		return err
 	}
@@ -301,11 +306,17 @@ func ensureGitWindows() error {
 		return nil
 	}
 	fmt.Println("  Claude Code needs Git for Windows. Downloading its installer; Windows may ask for permission.")
-	p, err := ensureSoft("git-windows", "", nil)
-	if err != nil {
+	if err := followed("Git for Windows", func(j *Job) error {
+		p, err := ensureSoft("git-windows", "", j)
+		if err != nil {
+			return err
+		}
+		j.say("installing Git for Windows")
+		exec.Command(p, "/VERYSILENT", "/NORESTART", "/SP-").Run()
+		return nil
+	}); err != nil {
 		return err
 	}
-	exec.Command(p, "/VERYSILENT", "/NORESTART", "/SP-").Run()
 	if !exists(`C:\Program Files\Git\bin\bash.exe`) {
 		return fmt.Errorf("Git for Windows was not installed; use Pi or the chat page instead of Claude Code")
 	}

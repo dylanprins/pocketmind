@@ -119,8 +119,34 @@ removing go per pack; removing keeps files another complete model needs (`models
 `fetchFile` continues a `.part` file, retries, checks the SHA-256 and then renames. One download
 per file at a time, also across programs: a `.lock` file beside the file names the process that is
 fetching it, and a second one waits. `fetchAll` first checks that the drive has room. Third-party
-programs are fetched into `DATA/software` and unpacked into AI. Long work runs as a job (kind
-`start`, `model`, `library` or `measure`) with a label, progress and a message; it can be cancelled.
+programs are fetched into `DATA/software` and unpacked into AI.
+
+Long work runs as a job with a label, a start time, progress and a message; it can be cancelled.
+
+| kind | target | label | made by |
+|---|---|---|---|
+| `model` | pack id | `Downloading <pack>` | `POST /api/models/download` |
+| `library` | archive path | `Downloading <name>` | `POST /api/libraries/download` |
+| `start` | model family | `Starting <family>` | `POST /api/models/start`, `/api/engine` |
+| `agent` | `hermes-chat` | `Opening Hermes chat` | `POST /api/agents/open` with `agent: hermes-chat` |
+| `service` | `library` | `Starting the library` | `POST /api/mode` with `mode: offline` while a model runs |
+| `measure` | model family | `Measuring the context for <family>` | `POST /api/models/measure` |
+
+When a job first has to fetch an engine or a program, that download counts in the job's bytes. Only
+one Hermes chat job runs at a time: a second click gets the job that is already running
+(`runningJob`). Cancelling it stops the model only when that job started it. A start that is
+cancelled before its engine runs leaves the running model alone. Switching offline mode off stops
+the `service` job; switching it on again uses the one that runs. Within one program only one
+`startKiwix` runs at a time. Quitting first cancels the `agent` jobs and waits for them, at most 12
+seconds, so no installer goes on without Pocketmind.
+
+`runLive` (`run.go`) runs an installer and hands on each line it prints while it works; the output
+also goes to a log file. Hermes's job shows those lines as its message, made plain by `plainLine`
+(no escape codes, at most 160 characters). Cancelling ends the installer and what it started. On
+Mac and Linux a program that can be cancelled leads its own process group; one that cannot stays in
+the terminal's group, so Ctrl+C ends it. Windows needs no group: it ends children by their parent.
+In a terminal, `pocketmind agent` prints the install progress of Claude Code, Git for Windows, Pi and
+Hermes on one line (`followed` in `main.go`).
 
 ## Agents (`agents.go`, `hermes.go`, `web.go`, `mcp.go`)
 
@@ -135,7 +161,13 @@ programs are fetched into `DATA/software` and unpacked into AI. Long work runs a
 - Hermes (`hermes.go`): installed on first use by Hermes's own installer script, fetched from
   hermesagent.com, into `AI/hermes` with its home folder redirected there; no service at login.
   Pointed at the running model with `hermes config set`. Needs a context of at least 64,000
-  tokens. Its chat page runs on port 9133.
+  tokens (`hermesContext`), checked before the install too. While the installer runs the file
+  `.pocketmind-installing` is in `AI/hermes`. It stays after a cancel, and when Pocketmind itself
+  ended during the install; Hermes then does not count as installed and the next open runs the
+  installer again. The file holds the number and start time of the Pocketmind that installs
+  (empty after a cancel): while that process lives, a second install and a removal are refused, also
+  from another Pocketmind program. An installer that fails by itself after placing the `hermes`
+  program does count as installed. Its chat page runs on port 9133.
 - Web search: `pocketmind web search|read|check`, built into the program, on the agents' PATH as
   `web` through a small wrapper in `AI/web-bin`. Search reads the public result pages of search
   engines; no account or key.
@@ -224,7 +256,8 @@ takes port 7777, or the next free one.
 - `POST /api/context` `{value}` -> `{ok}` (4096 or more, as text; anything else clears the setting)
 - `GET /api/engines` -> `[{id, title, supported, running, chosen, note}]`
 - `POST /api/engine` `{pref}` -> `{ok, job?}` (a running model moves to the chosen engine)
-- `POST /api/mode` `{mode}` -> `{ok}`; `POST /api/hermes/remove` -> `{ok}`
+- `POST /api/mode` `{mode}` -> `{ok}`; `POST /api/hermes/remove` -> `{ok}` (409
+  while Hermes chat is being opened)
 - `GET /api/libraries` -> `[{id, name, sizeGB, onDrive}]`; `POST /api/libraries/download` `{id}`
   -> `{job}`; `POST /api/libraries/remove` `{id}` -> `{ok}`
 - `GET /api/software` -> `[{id, title, installed, onDrive, sizeMB}]`
@@ -234,7 +267,7 @@ takes port 7777, or the next free one.
   `POST /api/location/pick` (opens the system folder window) -> `{ok, dataDir}`
 - `POST /api/folders/pick` -> `{path}` ("" when none was chosen)
 - `GET /api/jobs` -> `[{id, kind, label, state: "running"|"done"|"failed", doneBytes, totalBytes,
-  message, target}]`; `POST /api/jobs/cancel` `{id}` -> `{ok}`
+  message, target, started}]` (`started`: Unix milliseconds; `totalBytes` 0 = not known); `POST /api/jobs/cancel` `{id}` -> `{ok}`
 - `GET /api/stats` -> the live figures, see below; `POST /api/quit` `{stop}` -> `{ok}`, then the
   program ends (stop true: also what it started)
 - `GET /api/guides` -> `[{name}]` (the README, then `guides/*.md`); `GET /api/guides/<name>` ->
@@ -297,6 +330,17 @@ beside it, then the sections Chat, Models, Agents, Library, Downloads, Activity,
 the program about once a second. The live figures show in a panel at the foot of the side bar, on
 the Activity section and as a context ring beside the message box.
 
+A strip above every section (`#work-strip`) shows each running job of kind `start`, `agent` and
+`service`: what it is, its latest message, how long it has been going, Cancel, and a bar that slides
+while the size is not known. A `start` job is left out of the strip in the Chat section while the
+model is loading, because Chat then shows it itself. The same message also shows at the thing that
+was clicked: the Hermes chat row under Agents, the model's row under Models, and under the buttons
+of Library. Jobs of kind `model` and `library` are drawn under Downloads and as a percentage in the
+top bar, and `measure` in the model's row. A button whose request is still going shows a spinner
+and, where it has one, a verb ("Stopping", "Removing"). The strip is not a live region, so a screen
+reader does not read out every step. With reduced motion the spinner is a still ring and the sliding
+bar an even tint.
+
 ## Menu bar and tray icon
 
 The same menu everywhere: Open Pocketmind, Quit (the model keeps running), Quit and stop the model.
@@ -324,7 +368,8 @@ program over `bin/pocketmind-mac` in place: build beside it and rename.
 `main.go` (command line), `paths.go`, `machine.go`, `catalog.go`, `models.go`, `download.go`,
 `software.go`, `engines.go`, `measure.go`, `libraries.go`, `agents.go`, `hermes.go`, `web.go` (the
 web tool), `mcp.go` (the library MCP server), `chat.go`, `docs.go` and `pdf.go` (document readers),
-`stats.go`, `server.go` (HTTP API), `jobs.go`, `run.go`, `tui.go` (text menu), `guard_test.go`.
+`stats.go`, `server.go` (HTTP API), `jobs.go`, `run.go`, `tui.go` (text menu), `guard_test.go`,
+`progress_test.go`.
 What differs per system is in `*_unix.go` / `*_windows.go` (`machine`, `proc`, `rss`, `stats`,
 `term`, `tty`) and `tray_darwin.go`, `tray_linux.go`, `tray_windows.go`. `mac/tray.m` is the Mac
 menu bar starter. `web/` (index.html, app.js, style.css, mark.svg) is embedded with `//go:embed`.

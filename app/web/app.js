@@ -1,6 +1,6 @@
 'use strict';
 /* Pocketmind page. No libraries, no build step.
-   Sections: helpers, server calls, state and polling, top bar, live figures, chat, markdown, pages, start. */
+   Sections: helpers, server calls, state and polling, top bar, running work, live figures, chat, markdown, pages, start. */
 
 // ---------------------------------------------------------------- helpers
 
@@ -19,13 +19,21 @@ function h(tag, props, ...kids) {
   return el;
 }
 
-/** A button. `key` lets keyboard focus survive a redraw and marks the action as busy. */
+/** Let a moving element join in at the point where it would have been, so a redraw does not make it jump. */
+function inStep(el) {
+  el.style.animationDelay = `-${Math.round(performance.now())}ms`;
+  return el;
+}
+const spinner = () => inStep(h('span', { class: 'spin', 'aria-hidden': 'true' }));
+
+/** A button. `key` lets keyboard focus survive a redraw and marks the action as busy. A busy button shows
+    a spinner, and `doing` as its text when that is given. A label made of elements has to show that itself. */
 function button(label, key, onclick, cls = 'btn', extra = {}) {
-  const { off, ...rest } = extra, busy = off || S.busy.has(key);
+  const { off, doing, ...rest } = extra, busy = S.busy.has(key);
   return h('button', {
-    type: 'button', class: cls, 'data-k': key, 'aria-disabled': busy && 'true', ...rest,
+    type: 'button', class: busy ? cls + ' busy' : cls, 'data-k': key, 'aria-disabled': (off || busy) && 'true', ...rest,
     onclick: () => { if (!off && !S.busy.has(key)) onclick(); },
-  }, label);
+  }, busy && typeof label === 'string' ? [spinner(), doing || label] : label);
 }
 
 // While a button is held down nothing is redrawn, so a click can never miss its target.
@@ -50,7 +58,7 @@ function paint(el, data, build) {
   el.replaceChildren(...[build()].flat(9).filter(Boolean));
   if (key) {
     const again = el.querySelector(`[data-k="${CSS.escape(key)}"]`);
-    if (again) again.focus({ preventScroll: true });
+    (again || $('main')).focus({ preventScroll: true });  // the page itself when the button is gone
   }
 }
 
@@ -65,6 +73,8 @@ function left(seconds) {
   if (seconds < 5400) return `about ${Math.round(seconds / 60)} min left`;
   return `about ${Math.round(seconds / 3600)} hours left`;
 }
+/** How long something has been going. */
+const elapsed = ms => ms < 60000 ? `${Math.max(0, Math.floor(ms / 1000))} s` : `${Math.floor(ms / 60000)} min`;
 
 /** Quiet inline message. The same message is never shown twice at once. */
 function notice(text, id = text) {
@@ -210,8 +220,12 @@ const currentName = () => measuring() ? (family(measuring().target)?.title || me
 
 const isStart = job => job.kind === 'start';
 const isMeasure = job => job.kind === 'measure';
-const isDownload = job => !isStart(job) && !isMeasure(job);
+const isDownload = job => job.kind === 'model' || job.kind === 'library';
+const isWork = job => isStart(job) || job.kind === 'agent' || job.kind === 'service';
 const activeJobs = () => S.jobs.filter(j => j.state === 'running' && isDownload(j));
+// When the program does not answer, the page cannot know what still runs, so it shows no work
+const workJobs = () => S.lost ? [] : S.jobs.filter(j => j.state === 'running' && isWork(j));
+const workFor = (kind, id) => workJobs().find(j => j.kind === kind && j.target === id);
 const measuring = () => S.jobs.find(j => isMeasure(j) && j.state === 'running');
 const jobNumber = job => Number(String(job.id).replace(/\D/g, ''));
 /** The last time this model was measured, until its result is dismissed. */
@@ -434,14 +448,42 @@ function renderTop() {
       h('span', { class: 'dot' + (what === 'ready' ? ' on' : what === 'loading' ? ' wait' : ''), 'aria-hidden': 'true' }),
       h('span', { class: 'now-name' + (what === 'off' ? ' quiet' : '') },
         what === 'off' ? 'No model running' : what === 'loading' ? `Loading ${name}` : name),
-      what !== 'off' && button('Stop', 'stop', stopModel, 'text-btn', { 'aria-label': `Stop ${name}` })),
+      what !== 'off' && button('Stop', 'stop', stopModel, 'text-btn', { doing: 'Stopping', 'aria-label': `Stop ${name}` })),
     h('button', {
-      type: 'button', class: 'switch', role: 'switch', 'data-k': 'mode', 'aria-checked': String(offline()),
+      type: 'button', class: S.busy.has('mode') ? 'switch busy' : 'switch', role: 'switch', 'data-k': 'mode', 'aria-checked': String(offline()),
       'aria-label': 'Offline mode', 'aria-disabled': S.busy.has('mode') && 'true', onclick: setMode,
       title: offline() ? 'On: agents use the library instead of the web' : 'Off: agents can search the web',
     }, h('span', null, 'Offline', h('span', { class: 'long' }, ' mode')), h('i')),
     free && h('span', { class: 'free quiet nowrap' }, `${free} free`),
   ]);
+}
+
+// ----------------------------------------------------------- running work
+// Starting a model, opening an agent and starting the library show in a strip above every section,
+// and as a line at the thing that was clicked. Downloads have their own section.
+
+/** How far a job is, or a moving block while that is not known. */
+function progressBar(job) {
+  const known = job.doneBytes > 0 && job.doneBytes < job.totalBytes, fill = h('div');
+  if (known) fill.style.width = percent(job) + '%'; else inStep(fill);
+  return h('div', { class: known ? 'bar' : 'bar moving', role: 'progressbar', 'aria-label': job.label,
+    'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': known && String(percent(job)) }, fill);
+}
+
+/** What a job is doing now, shown at the thing that was clicked. */
+const workLine = job => job && h('span', { class: 'small work-line' }, spinner(), job.message || job.label);
+
+function renderWork() {
+  // The Chat section shows a loading model itself. Before the program calls the model loading, an engine
+  // or the model may still be downloading, and then the strip shows the job in Chat too, with its bar
+  const jobs = workJobs().filter(j => !(isStart(j) && section() === 'chat' && S.state?.model?.state === 'loading'));
+  paint($('work-strip'), [jobs, [...S.busy]], () => jobs.map(j => h('div', { class: 'work' },
+    spinner(), h('b', null, j.label), h('span', { class: 'work-text', title: j.message }, j.message),
+    h('span', { class: 'fact quiet nowrap', 'data-since': j.started }),
+    button('Cancel', 'cancel-' + j.id, () => cancelJob(j), 'text-btn', { doing: 'Cancelling', 'aria-label': `Cancel ${j.label}` }),
+    progressBar(j))));
+  // The time changes every second. It is set in place, so the button beside it stays the same one
+  for (const el of $('work-strip').querySelectorAll('[data-since]')) el.textContent = elapsed(Date.now() - el.dataset.since);
 }
 
 // ----------------------------------------------------------- live figures
@@ -1122,7 +1164,7 @@ function renderMessages() {
   const list = shown().messages;
   $('messages').replaceChildren(...(list ? list.map((msg, i) => messageNode(current, msg, i === list.length - 1))
     : [h('p', { class: 'quiet' }, current.failed ? ['This chat could not be opened. ',
-      h('button', { type: 'button', class: 'text-btn', onclick: () => openChat(current) }, 'Try again')] : 'Opening the chat.')]));
+      h('button', { type: 'button', class: 'text-btn', onclick: () => openChat(current) }, 'Try again')] : [spinner(), 'Opening the chat.'])]));
 }
 
 function openChat(chat) {
@@ -1178,7 +1220,7 @@ function renderChat() {
         + (shown().tools && !offline() ? 'Only its web searches and the pages it reads go over the internet.' : 'Your chats are not sent over the internet.'))];
     if (what === 'loading') return [h('h2', null, doing),
       h('p', null, progress || 'This can take a minute or two. You can already type your message.')];
-    if (!offer) return h('h2', null, 'Looking at this computer');
+    if (!offer) return h('h2', null, spinner(), 'Looking at this computer');
     const { best, here } = offer;
     return [h('h2', null, 'Start a model to chat'),
       h('p', null, here && here === best ? `${here.title} suits this computer best.`
@@ -1459,7 +1501,8 @@ function section() {
 const guideName = () => section() === 'settings' ? decodeURIComponent(location.hash.split('/').slice(1).join('/')) : '';
 
 const progressText = job => percent(job) === null ? 'Downloading' : `Downloading ${percent(job)}%`;
-const loadingPage = title => [h('h1', null, title), h('p', { class: 'lead' }, 'Loading the list.')];
+const loadingList = () => h('p', { class: 'lead' }, spinner(), 'Loading the list.');
+const loadingPage = title => [h('h1', null, title), loadingList()];
 
 /** Download, progress or remove for one thing that lives on the drive. */
 function driveButtons({ kind, id, name, label, here, missing, canRemove = true, removeText }) {
@@ -1470,7 +1513,7 @@ function driveButtons({ kind, id, name, label, here, missing, canRemove = true, 
     'btn', { 'aria-label': `Download ${name}, ${size(missing)}` });
   return canRemove && button('Remove', 'rm-' + id, async () => {
     if (await ask({ title: `Remove ${name}?`, text: removeText, yes: 'Remove' })) act('rm-' + id, path + '/remove', body);
-  }, 'text-btn', { 'aria-label': `Remove ${name}` });
+  }, 'text-btn', { doing: 'Removing', 'aria-label': `Remove ${name}` });
 }
 
 /** The context of a model, and what measuring it is doing or has found. */
@@ -1512,12 +1555,13 @@ function modelRow(m) {
       now?.target === m.family ? [h('span', { class: 'dot wait', 'aria-hidden': 'true' }), h('span', null, 'Measuring')]
       : live ? [h('span', { class: 'dot ' + (live === 'ready' ? 'on' : 'wait'), 'aria-hidden': 'true' }),
         h('span', null, live === 'ready' ? 'Running' : 'Loading'),
-        button('Stop', 'stop', stopModel, 'btn', { 'aria-label': `Stop ${m.title}` })]
+        button('Stop', 'stop', stopModel, 'btn', { doing: 'Stopping', 'aria-label': `Stop ${m.title}` })]
       : [m.onDrive && button('Start', 'start-' + m.family, () => startModel(m.family), 'btn primary', { off: !!now, 'aria-label': `Start ${m.title}` }),
         main && driveButtons({ kind: 'model', id: main.id, name: m.title, label: `Download ${size(m.missingGB)}`,
           here: m.onDrive, missing: m.missingGB, canRemove: !many && !now, removeText: freed(main) })],
       !live && m.onDrive && h('span', { class: 'small' }, `${size(main?.sizeGB)} on the drive`),
       partly && h('span', { class: 'small' }, 'Part of it is on the drive')),
+    workLine(workFor('start', m.family)),
     measureLine(measured, m),
     many && h('details', {
       class: 'versions', open: S.open.has(m.family),
@@ -1578,13 +1622,16 @@ function agentsPage() {
     h('p', { class: 'lead' }, 'Agents do things for you: they read files, run commands and look things up. They use the model that is running here and open outside this page. '
       + (offline() ? 'Offline mode is on, so they look things up in your library.' : 'They can search the web.')),
     off && h('p', { class: 'lead' }, 'No model is running. ', h('a', { href: '#chat' }, 'Start one'), ' first.'),
-    h('div', { class: 'rows' }, AGENTS.map(([id, name, what, where]) =>
-      button([
+    h('div', { class: 'rows' }, AGENTS.map(([id, name, what, where]) => {
+      const job = workFor('agent', id), asked = S.busy.has('agent-' + id);
+      return button([
         h('span', null, h('strong', null, name), h('span', null, what), h('br'),
           h('span', { class: 'small' }, where
-            + (id.startsWith('hermes') && S.state?.hermes && !S.state.hermes.installed ? '. Not installed yet: the first time, it is downloaded from its maker.' : ''))),
-        h('span', { class: 'open' }, S.busy.has('agent-' + id) ? 'Opening' : 'Open'),
-      ], 'agent-' + id, () => act('agent-' + id, 'agents/open', { agent: id }), 'agent'))),
+            + (id.startsWith('hermes') && S.state?.hermes && !S.state.hermes.installed ? '. Not installed yet: the first time, it is downloaded from its maker.' : '')),
+          job && [h('br'), workLine(job)]),
+        h('span', { class: 'open' }, asked && !job && spinner(), asked || job ? 'Opening' : 'Open'),
+      ], 'agent-' + id, () => act('agent-' + id, 'agents/open', { agent: id }), job && !asked ? 'agent busy' : 'agent', { off: !!job });
+    })),
   ];
 }
 
@@ -1599,6 +1646,7 @@ function libraryPage() {
     h('div', { class: 'actions' },
       button(offline() ? 'Turn off offline mode' : 'Turn on offline mode', 'mode', setMode),
       up && h('a', { ...LINK, href: `http://127.0.0.1:${Number(lib.port)}/` }, 'Read the library in a new tab')),
+    workLine(workFor('service', 'library')),
     h('h2', null, `${here.length} of ${S.libraries.length} on the drive`),
     h('ul', { class: 'rows' }, sorted.map(l => h('li', { class: 'line' },
       h('span', null, l.name),
@@ -1615,15 +1663,13 @@ function downloadsPage() {
     !active.length && h('p', { class: 'lead' }, 'Nothing is downloading. Get more under ',
       h('a', { href: '#models' }, 'Models'), ' or ', h('a', { href: '#library' }, 'Library'), '.'),
     active.length > 0 && h('ul', { class: 'rows' }, active.map(j => {
-      const pc = percent(j), pace = speed(j), known = j.totalBytes > 0;
-      const bar = h('div');
-      bar.style.width = (pc || 0) + '%';
+      const pace = speed(j), known = j.totalBytes > 0;
       const facts = [known && `${size(j.doneBytes / 1e9)} of ${size(j.totalBytes / 1e9)}`,
         pace > 0 && `${size(pace / 1e9)} a second`, pace > 0 && known && left((j.totalBytes - j.doneBytes) / pace)].filter(Boolean);
       return h('li', { class: 'row' },
         h('div', { class: 'job-top' }, h('span', { class: 'row-title' }, j.label),
-          button('Cancel', 'cancel-' + j.id, () => cancelJob(j), 'btn', { 'aria-label': `Cancel ${j.label}` })),
-        known && h('div', { class: 'bar', role: 'progressbar', 'aria-label': j.label, 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pc) }, bar),
+          button('Cancel', 'cancel-' + j.id, () => cancelJob(j), 'btn', { doing: 'Cancelling', 'aria-label': `Cancel ${j.label}` })),
+        progressBar(j),
         h('p', { class: 'small fact' }, facts.join(', ')),
         j.message && h('p', { class: 'small' }, j.message));
     })),
@@ -1665,7 +1711,7 @@ function guidePage() {
   return [
     h('p', null, h('a', { href: '#settings' }, 'Back to settings')),
     S.guide?.failed ? h('p', { class: 'lead' }, 'This guide could not be opened.')
-      : S.guide?.text == null ? h('p', { class: 'lead' }, 'Opening the guide.')
+      : S.guide?.text == null ? h('p', { class: 'lead' }, spinner(), 'Opening the guide.')
       : h('article', { class: 'prose' }, markdown(S.guide.text)),
   ];
 }
@@ -1688,7 +1734,7 @@ function contextChoices() {
 }
 
 function programList() {
-  if (!S.software) return h('p', { class: 'lead' }, 'Loading the list.');
+  if (!S.software) return loadingList();
   return h('ul', { class: 'rows' }, S.software.map(p => h('li', { class: 'program' },
     h('span', null, p.title),
     h('span', { class: 'small' }, p.installed ? 'Installed' : p.onDrive ? 'On the drive, not installed yet'
@@ -1697,17 +1743,17 @@ function programList() {
       if (await ask({ title: 'Remove Hermes?', yes: 'Remove',
         text: 'This deletes Hermes from this computer, with everything it keeps in its folder. It is downloaded again the next time you open it.',
       })) act('rm-hermes', 'hermes/remove');
-    }, 'text-btn', { 'aria-label': 'Remove Hermes' }))));
+    }, 'text-btn', { doing: 'Removing', 'aria-label': 'Remove Hermes' }))));
 }
 
 function siteList() {
-  if (!S.sites) return h('p', { class: 'lead' }, 'Loading the list.');
+  if (!S.sites) return loadingList();
   if (!S.sites.length) return h('p', { class: 'lead' }, 'None yet. You are asked when the model wants to open an address it was not given.');
   return h('ul', { class: 'rows' }, S.sites.map(host => h('li', { class: 'program' }, h('span', { dir: 'ltr' }, host),
     button('Remove', 'rm-site-' + host, async () => {
       await act('rm-site-' + host, 'allowed-sites/remove', { host });
       loadSites();
-    }, 'text-btn', { 'aria-label': `Remove ${host}` }))));
+    }, 'text-btn', { doing: 'Removing', 'aria-label': `Remove ${host}` }))));
 }
 
 function settingsPage() {
@@ -1721,7 +1767,7 @@ function settingsPage() {
     h('p', { class: 'small' }, `${size(s.freeGB)} free`),
     h('div', { class: 'actions' },
       button(S.busy.has('pick') ? 'Waiting for your choice' : 'Choose folder', 'pick', () => act('pick', 'location/pick')),
-      custom && button('Use the kit’s drive', 'default', () => act('default', 'location', { path: 'default' }))),
+      custom && button('Use the kit’s drive', 'default', () => act('default', 'location', { path: 'default' }), 'btn', { doing: 'Changing' })),
     h('h2', { id: 'context' }, 'Context size'),
     h('p', { class: 'lead' }, 'How much text a model keeps in mind. A fixed size applies to every model the next time it starts; bigger needs more memory.'),
     contextChoices(),
@@ -1734,7 +1780,7 @@ function settingsPage() {
     h('p', { class: 'lead' }, [pc.chip, pc.ramGB && `${size(pc.ramGB)} memory`, pc.gpu && pc.gpu !== pc.chip && `${pc.gpu}${pc.vramGB ? ` with ${size(pc.vramGB)}` : ''}`, pc.os].filter(Boolean).join(', ')),
     h('p', { class: 'small' }, `Pocketmind ${s.version || ''}`),
     h('h2', null, 'Guides'),
-    !S.guides ? h('p', { class: 'lead' }, 'Loading the list.') : h('ul', { class: 'rows' }, S.guides.map(g => h('li', null,
+    !S.guides ? loadingList() : h('ul', { class: 'rows' }, S.guides.map(g => h('li', null,
       h('a', { class: 'guide-link', 'data-k': 'guide-' + guideId(g), href: '#settings/' + encodeURIComponent(guideId(g)) }, guideTitle(g))))),
     h('h2', null, 'Quit'),
     h('p', { class: 'lead' }, 'Pocketmind keeps running when you close this page. Quit ends it.'),
@@ -1744,18 +1790,20 @@ function settingsPage() {
 
 // What each page depends on; it is redrawn only when that changes.
 const PAGES = {
-  models: [modelsPage, () => [S.models, S.engines, S.state?.model, S.state?.engine, budget(), S.starting, jobMarks(), S.jobs.filter(isMeasure)]],
-  agents: [agentsPage, () => [modelState(), S.state?.mode, S.state?.hermes]],
-  library: [libraryPage, () => [S.libraries, S.state?.mode, S.state?.library, jobMarks()]],
+  models: [modelsPage, () => [S.models, S.engines, S.state?.model, S.state?.engine, budget(), S.starting, jobMarks(), workMarks(), S.jobs.filter(isMeasure)]],
+  agents: [agentsPage, () => [modelState(), S.state?.mode, S.state?.hermes, workMarks()]],
+  library: [libraryPage, () => [S.libraries, S.state?.mode, S.state?.library, jobMarks(), workMarks()]],
   downloads: [downloadsPage, () => [S.jobs, S.jobs.map(speed)]],
   activity: [activityPage, statsShape],
   settings: [settingsPage, () => [S.state?.dataDir, size(S.state?.freeGB), S.state?.machine, S.guides, S.state?.ctxSetting, S.pickedContext, S.sites, S.software]],
 };
 const jobMarks = () => S.jobs.filter(j => j.state === 'running').map(j => [j.id, j.target, percent(j)]);
+const workMarks = () => workJobs().map(j => [j.id, j.message]);
 
 function render(force) {
   const name = section(), page = $('view-page');
   renderTop();
+  renderWork();
   renderChat();
   renderRoom();
   if (name === 'chat') { renderStats(); return; }

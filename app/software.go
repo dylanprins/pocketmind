@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -35,6 +36,10 @@ func ensureSoft(id, variant string, j *Job) (string, error) {
 	dest := softPath(s.Path)
 	if !exists(dest) {
 		if j != nil {
+			atomic.AddInt64(&j.TotalBytes, s.Bytes)
+			if st, err := os.Stat(dest + ".part"); err == nil { // what an interrupted download already fetched
+				j.add(st.Size())
+			}
 			j.say("downloading " + filepath.Base(dest))
 		}
 		if err := fetchFile(FileSrc{Path: s.Path, URL: s.URL, Bytes: s.Bytes, SHA: s.SHA}, dest, j); err != nil {
